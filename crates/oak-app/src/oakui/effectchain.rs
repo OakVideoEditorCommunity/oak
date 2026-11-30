@@ -248,18 +248,156 @@ fn group_rank(group: &str) -> Option<usize> {
 /// scalar value is decoded into an [`super::engine::EffectValue`] and its
 /// properties are carried over verbatim, so the result is fully owned and
 /// safe to keep after the snapshot is dropped.
+/// Converts an SDK [`quercus_engine_rs::editor::KeyframeInterpolation`] into
+/// [`super::engine::EffectKeyframeInterpolation`].
+impl From<quercus_engine_rs::editor::KeyframeInterpolation>
+	for super::engine::EffectKeyframeInterpolation
+{
+	fn from(value: quercus_engine_rs::editor::KeyframeInterpolation) -> Self {
+		match value {
+			quercus_engine_rs::editor::KeyframeInterpolation::Hold => Self::Hold,
+			quercus_engine_rs::editor::KeyframeInterpolation::Linear => Self::Linear,
+			quercus_engine_rs::editor::KeyframeInterpolation::Bezier => Self::Bezier,
+		}
+	}
+}
+
+/// Converts [`super::engine::EffectKeyframeInterpolation`] into the SDK
+/// [`quercus_engine_rs::editor::KeyframeInterpolation`].
+impl From<super::engine::EffectKeyframeInterpolation>
+	for quercus_engine_rs::editor::KeyframeInterpolation
+{
+	fn from(value: super::engine::EffectKeyframeInterpolation) -> Self {
+		match value {
+			super::engine::EffectKeyframeInterpolation::Hold => Self::Hold,
+			super::engine::EffectKeyframeInterpolation::Linear => Self::Linear,
+			super::engine::EffectKeyframeInterpolation::Bezier => Self::Bezier,
+		}
+	}
+}
+
+/// Maps a rational timestamp in seconds to the nearest integer frame on
+/// timebase `(num, den)` seconds per frame.
+pub fn rational_to_frame_nearest(
+	r: quercus_engine_rs::types::Rational,
+	tb: (i64, i64),
+) -> crate::widgets::timeline::Frame {
+	let num = i128::from(r.num) * i128::from(tb.1);
+	let den = i128::from(r.den) * i128::from(tb.0);
+	if den <= 0 || tb.0 <= 0 || tb.1 <= 0 {
+		return crate::widgets::timeline::Frame(0);
+	}
+	let half = den / 2;
+	let rounded = if num >= 0 {
+		(num + half) / den
+	} else {
+		(num - half) / den
+	};
+	crate::widgets::timeline::Frame(rounded as i64)
+}
+
+/// Decodes an SDK POD [`quercus_engine_rs::node::NodeValue`] into an
+/// inspector [`super::engine::EffectValue`].
+fn decode_pod_value(value: quercus_engine_rs::node::NodeValue) -> super::engine::EffectValue {
+	use super::engine::EffectValue;
+	match value.kind {
+		1 => EffectValue::Int(value.num),
+		2 => EffectValue::Float(value.f[0]),
+		3 => EffectValue::Boolean(value.num != 0),
+		5 => EffectValue::Color(value.f),
+		6 => EffectValue::Vec2([value.f[0], value.f[1]]),
+		7 => EffectValue::Vec3([value.f[0], value.f[1], value.f[2]]),
+		8 => EffectValue::Vec4(value.f),
+		16 => EffectValue::Combo(value.num),
+		kind => EffectValue::Unsupported(format!("POD kind {kind}")),
+	}
+}
+
+/// Converts a [`quercus_engine_rs::editor::ParameterValue`] into an inspector
+/// [`super::engine::EffectValue`].
+fn decode_parameter_value(
+	value: &quercus_engine_rs::editor::ParameterValue,
+	kind: quercus_engine_rs::editor::ParameterValueType,
+) -> super::engine::EffectValue {
+	use super::engine::EffectValue;
+	use quercus_engine_rs::editor::ParameterValueType;
+	if kind == ParameterValueType::PushButton {
+		return EffectValue::PushButton;
+	}
+	if let Some(text) = &value.text {
+		return if kind == ParameterValueType::StrCombo {
+			EffectValue::StrCombo(text.clone())
+		} else {
+			EffectValue::Text(text.clone())
+		};
+	}
+	value.pod.map(decode_pod_value).unwrap_or(EffectValue::None)
+}
+
+/// Encodes a writable [`super::engine::EffectValue`] as an SDK POD
+/// [`quercus_engine_rs::node::NodeValue`].
+fn pod_from_effect_value(
+	value: &super::engine::EffectValue,
+) -> Result<quercus_engine_rs::node::NodeValue, String> {
+	use super::engine::EffectValue as In;
+	use quercus_engine_rs::node::NodeValue;
+	fn pod(kind: i32, num: i64, values: &[f64]) -> NodeValue {
+		let mut out = NodeValue {
+			kind,
+			num,
+			..NodeValue::default()
+		};
+		out.f[..values.len()].copy_from_slice(values);
+		out
+	}
+	match value {
+		In::Int(v) => Ok(pod(1, *v, &[])),
+		In::Float(v) => Ok(pod(2, 0, &[*v])),
+		In::Color(v) => Ok(pod(5, 0, v)),
+		In::Boolean(v) => Ok(pod(3, *v as i64, &[])),
+		In::Vec2(v) => Ok(pod(6, 0, v)),
+		In::Vec3(v) => Ok(pod(7, 0, v)),
+		In::Vec4(v) => Ok(pod(8, 0, v)),
+		In::Combo(v) => Ok(pod(16, *v, &[])),
+		In::Text(_) | In::StrCombo(_) => Err("text parameters do not use POD values".into()),
+		In::PushButton => Err("push-button parameters have no value".into()),
+		In::None => Err("a null parameter value is not writable".into()),
+		In::Binary(_) => Err("binary parameters are not writable through this DTO".into()),
+		In::Unsupported(_) => Err("unsupported parameter values are read-only".into()),
+	}
+}
+
+/// Converts an SDK parameter snapshot into inspector-owned DTOs without
+/// time-based evaluation (static snapshot).
 pub fn params_from_sdk(
 	snapshot: &quercus_engine_rs::editor::ParameterSnapshot,
 	type_id: &str,
 ) -> Vec<super::engine::EffectParam> {
-	use super::engine::{EffectValue, EffectValueType};
-	use quercus_engine_rs::editor::{ParameterValue, ParameterValueType};
+	params_from_sdk_at(
+		snapshot,
+		type_id,
+		None,
+		quercus_engine_rs::node::NodeId::from_raw(0),
+		None,
+		(1, 25),
+	)
+}
+
+/// Converts an SDK parameter snapshot into inspector-owned DTOs, evaluating
+/// animated parameters at `time` (when provided) and populating each
+/// parameter's ordinary keyframe track using `tb` `(num, den)` seconds/frame.
+pub fn params_from_sdk_at(
+	snapshot: &quercus_engine_rs::editor::ParameterSnapshot,
+	type_id: &str,
+	project: Option<&quercus_engine_rs::node::Project>,
+	node: quercus_engine_rs::node::NodeId,
+	time: Option<quercus_engine_rs::types::Rational>,
+	tb: (i64, i64),
+) -> Vec<super::engine::EffectParam> {
+	use super::engine::{EffectKeyframe, EffectValue, EffectValueType};
+	use quercus_engine_rs::editor::ParameterValueType;
 
 	/// Maps an SDK [`ParameterValueType`] to the inspector's value type.
-	///
-	/// `value` is the parameter's declared type. Variants without a distinct
-	/// inspector representation (`None` and the open-ended `Other`) collapse
-	/// to `EffectValueType::None`; every concrete kind maps one-to-one.
 	fn value_type(value: ParameterValueType) -> EffectValueType {
 		use EffectValueType as Out;
 		use ParameterValueType as In;
@@ -288,54 +426,11 @@ pub fn params_from_sdk(
 		}
 	}
 
-	/// Decodes an SDK POD value into an inspector [`EffectValue`].
-	///
-	/// `value.kind` is the SDK node-value discriminant: 1 int, 2 float, 3 bool
-	/// (non-zero is true), 5 color (4 floats), 6/7/8 vec2/vec3/vec4, 16 combo
-	/// (integer index). Any other kind becomes `EffectValue::Unsupported`
-	/// carrying the kind number, which the inspector renders as read-only
-	/// instead of guessing a shape.
-	fn pod_value(value: quercus_engine_rs::node::NodeValue) -> EffectValue {
-		match value.kind {
-			1 => EffectValue::Int(value.num),
-			2 => EffectValue::Float(value.f[0]),
-			3 => EffectValue::Boolean(value.num != 0),
-			5 => EffectValue::Color(value.f),
-			6 => EffectValue::Vec2([value.f[0], value.f[1]]),
-			7 => EffectValue::Vec3([value.f[0], value.f[1], value.f[2]]),
-			8 => EffectValue::Vec4(value.f),
-			16 => EffectValue::Combo(value.num),
-			kind => EffectValue::Unsupported(format!("POD kind {kind}")),
-		}
-	}
-
-	fn property_value(value: &ParameterValue) -> EffectValue {
+	fn property_value(value: &quercus_engine_rs::editor::ParameterValue) -> EffectValue {
 		if let Some(text) = &value.text {
 			return EffectValue::Text(text.clone());
 		}
-		value.pod.map(pod_value).unwrap_or(EffectValue::None)
-	}
-
-	/// Converts one SDK [`ParameterValue`] into the inspector's
-	/// [`EffectValue`].
-	///
-	/// `kind` decides the shape: `PushButton` always yields
-	/// `EffectValue::PushButton` (the stored value is irrelevant), text values
-	/// become `StrCombo` for `ParameterValueType::StrCombo` and `Text`
-	/// otherwise, and packed values are decoded by [`pod`]. A value with
-	/// neither text nor POD data yields `EffectValue::None`.
-	fn parameter_value(value: &ParameterValue, kind: ParameterValueType) -> EffectValue {
-		if kind == ParameterValueType::PushButton {
-			return EffectValue::PushButton;
-		}
-		if let Some(text) = &value.text {
-			return if kind == ParameterValueType::StrCombo {
-				EffectValue::StrCombo(text.clone())
-			} else {
-				EffectValue::Text(text.clone())
-			};
-		}
-		value.pod.map(pod_value).unwrap_or(EffectValue::None)
+		value.pod.map(decode_pod_value).unwrap_or(EffectValue::None)
 	}
 
 	let builtin = quercus_engine_rs::effect::factory_entries()
@@ -370,128 +465,278 @@ pub fn params_from_sdk(
 			{
 				properties.push(("multiline".into(), EffectValue::Boolean(true)));
 			}
+			let keyframes: Vec<EffectKeyframe> = param
+				.track(-1)
+				.unwrap_or(&[])
+				.iter()
+				.map(|key| EffectKeyframe {
+					frame: rational_to_frame_nearest(key.time, tb),
+					time_num: key.time.num,
+					time_den: key.time.den,
+					value: decode_parameter_value(&key.value, param.value_type),
+					interpolation: key.interpolation.into(),
+					bezier_in: key.bezier_in,
+					bezier_out: key.bezier_out,
+				})
+				.collect();
+			let evaluated = if !keyframes.is_empty() {
+				time.and_then(|t| {
+					project.and_then(|p| p.value_at_time(node, &param.input_id, -1, t))
+				})
+				.filter(|pod| pod.kind != 0)
+				.map(decode_pod_value)
+			} else {
+				None
+			};
+			let value = evaluated.unwrap_or_else(|| {
+				param
+					.scalar_value()
+					.map(|value| decode_parameter_value(value, param.value_type))
+					.unwrap_or(EffectValue::None)
+			});
 			super::engine::EffectParam {
 				input_id: param.input_id.clone(),
 				display_name,
 				value_type: value_type(param.value_type),
-				value: param
-					.scalar_value()
-					.map(|value| parameter_value(value, param.value_type))
-					.unwrap_or(EffectValue::None),
+				value,
 				flags: param.flags,
 				properties,
+				keyframes,
 			}
 		})
 		.collect()
 }
 
-/// Writes one app parameter value through the session's native command ABI.
-///
-/// `session` is the open editor session, `node` the effect node, `input_id`
-/// the SDK input key and `value` the inspector DTO value to store. POD kinds
-/// become `EditCommand::SetNodeStandardValue` (element `-1`, i.e. the whole
-/// input), text and string-combo values become `SetNodeTextValue`, and
-/// `PushButton` becomes `PushNodeButton` (a trigger that stores nothing). The
-/// command is executed immediately, so the edit lands on the undo stack as one
-/// entry.
-///
-/// # Errors
-///
-/// Returns a message when the value is not writable through this DTO
-/// (`None`, `Binary`, `Unsupported`), or the session's error when the command
-/// fails.
-pub fn set_sdk_input_value(
+/// Returns whether an SDK parameter is an ordinary keyframable scalar/vector/color.
+fn sdk_param_is_keyframable(param: &quercus_engine_rs::editor::Parameter) -> bool {
+	use quercus_engine_rs::editor::ParameterValueType as T;
+	param.flags & super::engine::input_flags::NOT_KEYFRAMABLE == 0
+		&& param.flags & super::engine::input_flags::ARRAY == 0
+		&& matches!(
+			param.value_type,
+			T::Int | T::Float | T::Vec2 | T::Vec3 | T::Vec4 | T::Color
+		)
+}
+
+/// Resolves the rational timestamp stored on `param` for `frame`, falling
+/// back to `default_time` when no existing keyframe matches `frame`.
+fn resolve_key_time_for_frame(
 	session: &quercus_engine_rs::editor::EditorSession,
 	node: quercus_engine_rs::node::NodeId,
 	input_id: &str,
+	default_time: quercus_engine_rs::types::Rational,
+	frame: crate::widgets::timeline::Frame,
+	tb: (i64, i64),
+) -> quercus_engine_rs::types::Rational {
+	let Some(snapshot) = session.parameters(node) else {
+		return default_time;
+	};
+	let Some(param) = snapshot.get(input_id) else {
+		return default_time;
+	};
+	let Some(track) = param.track(-1) else {
+		return default_time;
+	};
+	if let Some(exact) = track.iter().find(|k| k.time == default_time) {
+		return exact.time;
+	}
+	if let Some(nearest) = track
+		.iter()
+		.find(|k| rational_to_frame_nearest(k.time, tb) == frame)
+	{
+		return nearest.time;
+	}
+	default_time
+}
+
+/// Writes one app parameter value through the session's native command ABI.
+///
+/// Static parameters update their standard value; animated parameters update
+/// or insert a keyframe at `time` via `EditCommand::SetNodeValueAtTime`.
+pub fn set_sdk_input_value_at_time(
+	session: &quercus_engine_rs::editor::EditorSession,
+	node: quercus_engine_rs::node::NodeId,
+	input_id: &str,
+	time: quercus_engine_rs::types::Rational,
+	frame: crate::widgets::timeline::Frame,
+	tb: (i64, i64),
 	value: super::engine::EffectValue,
 ) -> Result<(), String> {
 	use super::engine::EffectValue as In;
-	use quercus_engine_rs::node::NodeValue;
-	/// Builds a POD node value of `kind` with the scalar `num` and up to four
-	/// float components.
-	///
-	/// `values` fills the leading slots of `NodeValue::f`; the remaining slots
-	/// keep their defaults. Used by [`set_sdk_input_value`] to hand the
-	/// inspector DTO value to the native command ABI.
-	///
-	/// # Panics
-	///
-	/// Panics when `values` has more than four entries (the size of
-	/// `NodeValue::f`).
-	fn pod(kind: i32, num: i64, values: &[f64]) -> NodeValue {
-		let mut value = NodeValue {
-			kind,
-			num,
-			..NodeValue::default()
-		};
-		value.f[..values.len()].copy_from_slice(values);
-		value
-	}
 	let command = match value {
-		In::Int(value) => EditCommand::SetNodeStandardValue {
+		In::Text(text) | In::StrCombo(text) => EditCommand::SetNodeTextValue {
 			node,
 			input_id: input_id.into(),
 			element: -1,
-			value: pod(1, value, &[]),
-		},
-		In::Float(value) => EditCommand::SetNodeStandardValue {
-			node,
-			input_id: input_id.into(),
-			element: -1,
-			value: pod(2, 0, &[value]),
-		},
-		In::Color(value) => EditCommand::SetNodeStandardValue {
-			node,
-			input_id: input_id.into(),
-			element: -1,
-			value: pod(5, 0, &value),
-		},
-		In::Text(value) | In::StrCombo(value) => EditCommand::SetNodeTextValue {
-			node,
-			input_id: input_id.into(),
-			element: -1,
-			value,
-		},
-		In::Boolean(value) => EditCommand::SetNodeStandardValue {
-			node,
-			input_id: input_id.into(),
-			element: -1,
-			value: pod(3, value as i64, &[]),
-		},
-		In::Vec2(value) => EditCommand::SetNodeStandardValue {
-			node,
-			input_id: input_id.into(),
-			element: -1,
-			value: pod(6, 0, &value),
-		},
-		In::Vec3(value) => EditCommand::SetNodeStandardValue {
-			node,
-			input_id: input_id.into(),
-			element: -1,
-			value: pod(7, 0, &value),
-		},
-		In::Vec4(value) => EditCommand::SetNodeStandardValue {
-			node,
-			input_id: input_id.into(),
-			element: -1,
-			value: pod(8, 0, &value),
-		},
-		In::Combo(value) => EditCommand::SetNodeStandardValue {
-			node,
-			input_id: input_id.into(),
-			element: -1,
-			value: pod(16, value, &[]),
+			value: text,
 		},
 		In::PushButton => EditCommand::PushNodeButton {
 			node,
 			input_id: input_id.into(),
 		},
-		In::None => return Err("a null parameter value is not writable".into()),
-		In::Binary(_) => return Err("binary parameters are not writable through this DTO".into()),
-		In::Unsupported(_) => return Err("unsupported parameter values are read-only".into()),
+		other => {
+			let pod = pod_from_effect_value(&other)?;
+			let target_time = resolve_key_time_for_frame(session, node, input_id, time, frame, tb);
+			EditCommand::SetNodeValueAtTime {
+				node,
+				input_id: input_id.into(),
+				element: -1,
+				time: target_time,
+				value: pod,
+			}
+		}
 	};
 	session.execute(command).map(|_| ())
+}
+
+/// Inserts or updates a keyframe on an animatable ordinary parameter.
+#[allow(clippy::too_many_arguments)]
+pub fn upsert_sdk_keyframe(
+	session: &quercus_engine_rs::editor::EditorSession,
+	node: quercus_engine_rs::node::NodeId,
+	input_id: &str,
+	time: quercus_engine_rs::types::Rational,
+	frame: crate::widgets::timeline::Frame,
+	tb: (i64, i64),
+	value: super::engine::EffectValue,
+	interpolation: super::engine::EffectKeyframeInterpolation,
+	bezier_in: (f64, f64),
+	bezier_out: (f64, f64),
+) -> Result<(), String> {
+	let snapshot = session
+		.parameters(node)
+		.ok_or_else(|| "keyframe: effect node not found".to_string())?;
+	let param = snapshot
+		.get(input_id)
+		.ok_or_else(|| format!("keyframe: unknown input \"{input_id}\""))?;
+	if !sdk_param_is_keyframable(param) {
+		return Err(format!(
+			"keyframe: parameter \"{input_id}\" is not keyframable"
+		));
+	}
+	let pod = pod_from_effect_value(&value)?;
+	let target_time = resolve_key_time_for_frame(session, node, input_id, time, frame, tb);
+	session
+		.execute(EditCommand::UpsertNodeKeyframe {
+			node,
+			input_id: input_id.into(),
+			element: -1,
+			time: target_time,
+			value: pod,
+			interpolation: interpolation.into(),
+			bezier_in,
+			bezier_out,
+		})
+		.map(|_| ())
+}
+
+/// Deletes the keyframe at `frame` / `time` on an animatable parameter.
+pub fn remove_sdk_keyframe(
+	session: &quercus_engine_rs::editor::EditorSession,
+	node: quercus_engine_rs::node::NodeId,
+	input_id: &str,
+	time: quercus_engine_rs::types::Rational,
+	frame: crate::widgets::timeline::Frame,
+	tb: (i64, i64),
+) -> Result<(), String> {
+	let snapshot = session
+		.parameters(node)
+		.ok_or_else(|| "keyframe: effect node not found".to_string())?;
+	let param = snapshot
+		.get(input_id)
+		.ok_or_else(|| format!("keyframe: unknown input \"{input_id}\""))?;
+	if !sdk_param_is_keyframable(param) {
+		return Err(format!(
+			"keyframe: parameter \"{input_id}\" is not keyframable"
+		));
+	}
+	let target_time = resolve_key_time_for_frame(session, node, input_id, time, frame, tb);
+	session
+		.execute(EditCommand::RemoveNodeKeyframe {
+			node,
+			input_id: input_id.into(),
+			element: -1,
+			time: target_time,
+		})
+		.map(|_| ())
+}
+
+/// RAII guard for wrapping multi-command keyframe edits in one undo entry.
+struct UndoGroupGuard(bool);
+
+impl UndoGroupGuard {
+	fn begin(name: &str) -> Self {
+		Self(quercus_engine_rs::node::undo_group_begin(name))
+	}
+}
+
+impl Drop for UndoGroupGuard {
+	fn drop(&mut self) {
+		if self.0 {
+			let _ = quercus_engine_rs::node::undo_group_end();
+		}
+	}
+}
+
+/// Replaces the keyframe track of `input_id` as a single undoable group.
+pub fn replace_sdk_keyframes(
+	session: &quercus_engine_rs::editor::EditorSession,
+	node: quercus_engine_rs::node::NodeId,
+	input_id: &str,
+	keyframes: &[super::engine::EffectKeyframe],
+	tb: (i64, i64),
+) -> Result<(), String> {
+	let snapshot = session
+		.parameters(node)
+		.ok_or_else(|| "keyframe: effect node not found".to_string())?;
+	let param = snapshot
+		.get(input_id)
+		.ok_or_else(|| format!("keyframe: unknown input \"{input_id}\""))?;
+	if !sdk_param_is_keyframable(param) {
+		return Err(format!(
+			"keyframe: parameter \"{input_id}\" is not keyframable"
+		));
+	}
+	let old_times: Vec<quercus_engine_rs::types::Rational> = param
+		.track(-1)
+		.unwrap_or(&[])
+		.iter()
+		.map(|k| k.time)
+		.collect();
+	let mut encoded = Vec::with_capacity(keyframes.len());
+	for kf in keyframes {
+		let pod = pod_from_effect_value(&kf.value)?;
+		let time = if kf.time_den > 0 {
+			quercus_engine_rs::types::Rational::new(kf.time_num, kf.time_den)
+		} else {
+			let r = super::graphops::ts_to_rational(kf.frame.0, tb);
+			quercus_engine_rs::types::Rational::new(r.num, r.den)
+		};
+		encoded.push((time, pod, kf.interpolation, kf.bezier_in, kf.bezier_out));
+	}
+
+	let _guard = UndoGroupGuard::begin("Edit Keyframes");
+	for old_time in old_times {
+		session.execute(EditCommand::RemoveNodeKeyframe {
+			node,
+			input_id: input_id.into(),
+			element: -1,
+			time: old_time,
+		})?;
+	}
+	for (time, pod, interpolation, bezier_in, bezier_out) in encoded {
+		session.execute(EditCommand::UpsertNodeKeyframe {
+			node,
+			input_id: input_id.into(),
+			element: -1,
+			time,
+			value: pod,
+			interpolation: interpolation.into(),
+			bezier_in,
+			bezier_out,
+		})?;
+	}
+	Ok(())
 }
 
 /// Returns the `combo_option` text properties of a parameter.

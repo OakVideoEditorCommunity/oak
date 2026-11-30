@@ -8,8 +8,10 @@ pub enum Glyph {
 	Grid,
 	Close,
 	Check,
+	ChevronLeft,
 	ChevronRight,
 	ChevronDown,
+	Curve,
 }
 
 /// Paint a vector glyph and return it as a 16×16 element.
@@ -58,6 +60,14 @@ pub fn icon(glyph: Glyph, color: Rgba) -> impl IntoElement {
 					bounds,
 				);
 			}
+			Glyph::ChevronLeft => {
+				stroke(
+					window,
+					color,
+					&[(10.0, 3.0), (5.0, 8.0), (10.0, 13.0)],
+					bounds,
+				);
+			}
 			Glyph::ChevronRight => {
 				stroke(
 					window,
@@ -71,6 +81,14 @@ pub fn icon(glyph: Glyph, color: Rgba) -> impl IntoElement {
 					window,
 					color,
 					&[(3.0, 6.0), (8.0, 11.0), (13.0, 6.0)],
+					bounds,
+				);
+			}
+			Glyph::Curve => {
+				stroke(
+					window,
+					color,
+					&[(2.5, 12.5), (5.5, 11.5), (10.5, 4.5), (13.5, 3.5)],
 					bounds,
 				);
 			}

@@ -207,6 +207,11 @@ impl Slider {
 		self.model.value()
 	}
 
+	/// Whether `value` falls within this slider's configured `[min, max]` range.
+	pub fn in_range(&self, value: f64) -> bool {
+		self.model.in_range(value)
+	}
+
 	/// Whether a drag is in flight (the params panel skips its
 	/// engine-snapshot re-sync while it is — otherwise the read-back value
 	/// fights the pointer and the thumb stops following).
@@ -1276,6 +1281,16 @@ impl SpinBox {
 	/// The current value.
 	pub fn value(&self) -> SliderValue {
 		self.model.value()
+	}
+
+	/// Whether `value` falls within this spin box's configured `[min, max]` range.
+	pub fn in_range(&self, value: f64) -> bool {
+		self.model.in_range(value)
+	}
+
+	/// Whether the direct-entry numeric text box is currently open.
+	pub fn is_editing(&self) -> bool {
+		self.edit.is_some()
 	}
 
 	/// Emits a value-changed event when the model actually moved.
