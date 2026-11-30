@@ -37,7 +37,7 @@ pub struct ToolSchema {
 impl ToolSchema {
 	/// Validates `instance` against this tool's schema.
 	pub fn validate(&self, instance: &Value) -> Result<(), ToolError> {
-		if let Err(err) = self.validator.validate(instance) {
+		if let Err(_err) = self.validator.validate(instance) {
 			let mut messages: Vec<String> = Vec::new();
 			for (index, error) in self.validator.iter_errors(instance).enumerate() {
 				if index == 4 {

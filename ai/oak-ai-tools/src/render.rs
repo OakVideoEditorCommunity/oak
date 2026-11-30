@@ -141,7 +141,7 @@ impl Frame {
 	pub fn to_bgra8(&self) -> Vec<u8> {
 		let bytes = self.quantised();
 		let mut out = Vec::with_capacity(bytes.len());
-		for pixel in bytes.chunks_exact(4) {
+		for pixel in bytes.as_chunks::<4>().0 {
 			out.push(pixel[2]);
 			out.push(pixel[1]);
 			out.push(pixel[0]);
@@ -214,7 +214,13 @@ impl Frame {
 			));
 		}
 		let mut count = 0usize;
-		for (a, b) in self.rgba.chunks_exact(4).zip(other.rgba.chunks_exact(4)) {
+		for (a, b) in self
+			.rgba
+			.as_chunks::<4>()
+			.0
+			.iter()
+			.zip(other.rgba.as_chunks::<4>().0)
+		{
 			let diff = a
 				.iter()
 				.zip(b)

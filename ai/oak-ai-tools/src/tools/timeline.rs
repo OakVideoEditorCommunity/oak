@@ -236,12 +236,12 @@ pub struct AddMarkerArgs {
 /// Parses `timeline.add_marker`.
 pub fn parse_add_marker(args: &Value) -> Result<AddMarkerArgs, ToolError> {
 	let color = opt_str(args, "color")?.map(str::to_string);
-	if let Some(color) = &color {
-		if !is_hex_color(color) {
-			return Err(ToolError::invalid_params(format!(
-				"color must be #RRGGBB or #RRGGBBAA, got '{color}'"
-			)));
-		}
+	if let Some(color) = &color
+		&& !is_hex_color(color)
+	{
+		return Err(ToolError::invalid_params(format!(
+			"color must be #RRGGBB or #RRGGBBAA, got '{color}'"
+		)));
 	}
 	Ok(AddMarkerArgs {
 		sequence: opt_str(args, "sequence")?.map(str::to_string),

@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use crate::backend::EngineBackend;
 use crate::error::{CODE_NOTHING_TO_UNDO, CODE_STATE, CODE_TRANSACTION, ToolError};
 use crate::render::{Frame, frame_summary};
-use crate::timecode::{Rat, TimeContext, TimeValue};
+use crate::timecode::{Rat, TimeContext};
 use crate::tools;
 use crate::tools::timeline::{Side, TransitionType};
 use crate::txn::TxnOps;
@@ -163,7 +163,7 @@ pub struct Sequence {
 /// Deterministic id counters. They live inside the project state so an
 /// undo restores them and subsequent ids stay stable — required by the
 /// "serialisation equals the initial state" E2E assertion.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct Counters {
 	footage: u64,
 	sequence: u64,
@@ -172,20 +172,6 @@ pub struct Counters {
 	node: u64,
 	marker: u64,
 	transition: u64,
-}
-
-impl Default for Counters {
-	fn default() -> Self {
-		Self {
-			footage: 0,
-			sequence: 0,
-			track: 0,
-			clip: 0,
-			node: 0,
-			marker: 0,
-			transition: 0,
-		}
-	}
 }
 
 impl Counters {
@@ -659,7 +645,7 @@ impl EngineBackend for MockBackend {
 				})
 			})
 			.collect();
-		let footage: Vec<Value> = project.footage.iter().map(|f| footage_json(f)).collect();
+		let footage: Vec<Value> = project.footage.iter().map(footage_json).collect();
 		Ok(json!({
 			"project": {
 				"name": project.name,
@@ -1190,7 +1176,7 @@ impl EngineBackend for MockBackend {
 				// a clip covering `at`.
 				let project = self.require_project()?;
 				let sequence = &project.sequences[index];
-				let colour = sequence
+				sequence
 					.tracks
 					.iter()
 					.filter(|t| t.kind == "video")
@@ -1206,11 +1192,9 @@ impl EngineBackend for MockBackend {
 							.iter()
 							.find(|f| f.id == clip.footage)
 							.map(|f| footage_rgb(&f.path))
-					});
-				colour
+					})
 			}
 			crate::tools::render_tools::FrameTarget::Footage(id) => {
-				let at = self.rational_at(TimeContext::Footage(id.clone()), parsed.time)?;
 				let project = self.require_project()?;
 				project
 					.footage
@@ -1374,7 +1358,7 @@ pub fn footage_rgb(path: &str) -> [f32; 4] {
 mod tests;
 
 // ---------------------------------------------------------------------------
-// v2 extension face (`sequence.*`, T9.2)
+// v2 extension face (`sequence.*`)
 // ---------------------------------------------------------------------------
 
 impl SequenceFormat {
@@ -1432,10 +1416,10 @@ impl MockBackend {
 		if let Some(seq) = project.sequences.get(index) {
 			for track in &seq.tracks {
 				for clip in &track.clips {
-					if let Ok(out) = clip.out() {
-						if out > longest {
-							longest = out;
-						}
+					if let Ok(out) = clip.out()
+						&& out > longest
+					{
+						longest = out;
 					}
 				}
 			}
@@ -1508,7 +1492,7 @@ impl crate::backend::EngineExt for MockBackend {
 	}
 }
 
-/// Guard tests for the v2 side table (T9.2).
+/// Guard tests for the v2 side table.
 ///
 /// `ProjectState::format` is `#[serde(skip_serializing)]` so that adding
 /// the v2 face did **not** change the frozen 22-tool JSON by a single

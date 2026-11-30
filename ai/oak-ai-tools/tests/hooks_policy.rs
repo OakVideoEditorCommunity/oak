@@ -306,7 +306,8 @@ fn proposal_only_still_runs_reads() {
 	);
 	assert_eq!(spy.edits, 0);
 	assert_eq!(spy.begins, 1, "a read is still wrapped in its undo group");
-	drop(spy);
+	// End the `spy` borrow of `backend` before touching `backend` again.
+	let _ = spy;
 	assert!(hook.gate.is_empty(), "the gate never sees a read");
 	assert_eq!(backend.serialize(), state);
 	// A read commits its (empty) undo group, exactly as before hooks.
@@ -490,7 +491,8 @@ fn reject_before_invoke_leaves_no_trace_at_all() {
 	assert_eq!(spy.edits, 0, "the encoder was never asked to start");
 	assert_eq!(spy.begins, 0);
 	assert_eq!(spy.aborts, 0);
-	drop(spy);
+	// End the `spy` borrow of `backend` before touching `backend` again.
+	let _ = spy;
 	assert_eq!(backend.serialize(), state);
 	assert_eq!(backend.undo_depth(), depth);
 }
@@ -645,7 +647,7 @@ fn hooks_can_be_injected_as_one_object() {
 }
 
 // ---------------------------------------------------------------------------
-// The v2 face's honest bottom line (T9.2, N2)
+// The v2 face's honest bottom line
 // ---------------------------------------------------------------------------
 
 /// `Spy` implements the frozen 22 and takes the [`EngineExt`] **defaults** —
@@ -683,7 +685,7 @@ fn unimplemented_v2_tools_report_a_structured_unsupported_gap() {
 }
 
 // ---------------------------------------------------------------------------
-// Hint correctness (T9.3): the field bug's root cause was a hint that named
+// Hint correctness: the field bug's root cause was a hint that named
 // the wrong cause, so the hints themselves are now asserted.
 // ---------------------------------------------------------------------------
 
@@ -792,7 +794,7 @@ fn stale_face_wordings_are_gone() {
 }
 
 // ---------------------------------------------------------------------------
-// v2 runtime schema gate (T9.3): `additionalProperties: false` must bite.
+// v2 runtime schema gate: `additionalProperties: false` must bite.
 // ---------------------------------------------------------------------------
 
 /// A misspelled key must be refused **at the gate**, before the transaction

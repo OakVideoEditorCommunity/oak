@@ -1,4 +1,4 @@
-//! Environment-driven AI configuration (T8.1).
+//! Environment-driven AI configuration.
 //!
 //! Three variables, one rule: the API key only ever lives in this struct's
 //! memory. It is never written to disk, never logged, never formatted into

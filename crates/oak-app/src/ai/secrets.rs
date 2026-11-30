@@ -1,6 +1,6 @@
-//! System keyring storage for the AI configuration (T13A).
+//! System keyring storage for the AI configuration.
 //!
-//! The sovereign's ruling (2026-11-12): the API key lives in the **OS
+//! Design decision (2026-11-12): the API key lives in the **OS
 //! Secret Service** (gnome-keyring/kwallet behind the session bus), not in
 //! a plaintext file. The environment variable stays as the highest
 //! priority layer — `env > keyring > default` — so headless/CI runs keep
@@ -163,7 +163,7 @@ impl SecretStore for MemoryStore {
 	}
 }
 
-// The injected store implements **both** seams, so T13B's save path is
+// The injected store implements **both** seams, so the save path is
 // exercisable in tests: `store()` through `KeyringWriter`, read back
 // through `SecretStore::get` — without ever touching the real keyring.
 impl KeyringWriter for MemoryStore {
@@ -281,7 +281,7 @@ mod tests {
 
 	/// The injected store implements **both** seams: write through
 	/// `KeyringWriter::store`, read back through `SecretStore::get`
-	/// (the save-path closure T13B's tests need).
+	/// (the save-path closure the tests need).
 	#[test]
 	fn memory_store_closes_the_write_read_loop() {
 		let mut store = MemoryStore::new();

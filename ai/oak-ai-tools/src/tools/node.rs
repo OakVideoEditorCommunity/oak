@@ -74,12 +74,12 @@ pub struct ListTypesArgs {
 /// Parses `node.list_types`.
 pub fn parse_list_types(args: &Value) -> Result<ListTypesArgs, ToolError> {
 	let category = opt_str(args, "category")?.map(str::to_string);
-	if let Some(category) = &category {
-		if !matches!(category.as_str(), "effect" | "transition" | "all") {
-			return Err(ToolError::invalid_params(format!(
-				"category must be effect|transition|all, got '{category}'"
-			)));
-		}
+	if let Some(category) = &category
+		&& !matches!(category.as_str(), "effect" | "transition" | "all")
+	{
+		return Err(ToolError::invalid_params(format!(
+			"category must be effect|transition|all, got '{category}'"
+		)));
 	}
 	Ok(ListTypesArgs {
 		category,
@@ -120,19 +120,19 @@ pub fn check_range(key: &str, value: &Value) -> Result<(), ToolError> {
 	let Some((low, high)) = range_for(key) else {
 		return Ok(());
 	};
-	if let Some(low) = low {
-		if number < low {
-			return Err(ToolError::invalid_params(format!(
-				"parameter '{key}' = {number} is below the minimum {low}"
-			)));
-		}
+	if let Some(low) = low
+		&& number < low
+	{
+		return Err(ToolError::invalid_params(format!(
+			"parameter '{key}' = {number} is below the minimum {low}"
+		)));
 	}
-	if let Some(high) = high {
-		if number > high {
-			return Err(ToolError::invalid_params(format!(
-				"parameter '{key}' = {number} is above the maximum {high}"
-			)));
-		}
+	if let Some(high) = high
+		&& number > high
+	{
+		return Err(ToolError::invalid_params(format!(
+			"parameter '{key}' = {number} is above the maximum {high}"
+		)));
 	}
 	Ok(())
 }

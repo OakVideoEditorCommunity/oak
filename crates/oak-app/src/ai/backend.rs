@@ -1,4 +1,4 @@
-//! Engine backend for the agent loop (T8.1).
+//! Engine backend for the agent loop.
 //!
 //! The loop needs an [`EngineBackend`] (the frozen 22-tool face of
 //! `oak-ai-tools`). The lead ruled **scheme B** on 2026-11-11: a thin
@@ -46,7 +46,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 /// Real-engine backend: adapts any [`HostServices`] implementation to the
-/// tool face. Generic over the trait on purpose (lead's constraint): the
+/// tool face. Generic over the trait on purpose: the
 /// agent must not name `OppHost`.
 pub struct HostAdapter<H: HostServices> {
 	host: H,
@@ -500,7 +500,7 @@ impl<H: HostServices> EngineBackend for HostAdapter<H> {
 }
 
 // ---------------------------------------------------------------------------
-// v2 extension face (T9.2): `sequence.*` over the same `HostServices` seam
+// v2 extension face: `sequence.*` over the same `HostServices` seam
 // ---------------------------------------------------------------------------
 
 /// The v2 face for the real engine: JSON in → typed `HostServices` call →
@@ -547,7 +547,7 @@ impl<H: HostServices> EngineExt for HostAdapter<H> {
 			)
 		})?;
 		if let Some(obj) = value.as_object_mut() {
-			// The AI reply must say the edit can be taken back (首辅 requirement).
+			// The AI reply must say the edit can be taken back.
 			obj.insert("undoable".to_string(), Value::Bool(true));
 		}
 		Ok(value)

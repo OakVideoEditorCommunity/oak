@@ -31,7 +31,7 @@ pub const GAP_TIMELINE_MARKERS: &str = "GAP_TIMELINE_MARKERS";
 /// total duration and does not say which neighbour is on the other side, how
 /// the duration is split across the seam, or what to do when the clip has no
 /// neighbour. Wiring a guess would claim a transition the renderer may
-/// ignore, so this is an explicit gap for the lead to rule on.
+/// ignore, so this is an explicit gap for the integrator to rule on.
 pub const GAP_TRANSITION_SEAM: &str = "GAP_TRANSITION_SEAM";
 
 /// `render.get_audio_levels`: the engine exposes no sequence audio mix.

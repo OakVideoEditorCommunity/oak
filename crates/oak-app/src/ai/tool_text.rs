@@ -1,4 +1,4 @@
-//! Text-form tool-call fallback (T9.4).
+//! Text-form tool-call fallback.
 //!
 //! Some models (Qwen/Llama-family, notably) emit a tool call as **text**
 //! instead of using the function-calling channel:
@@ -15,7 +15,7 @@
 //! it were an answer (field report, 2026-11-11). [`scan`] recognises that
 //! shape so the loop can execute it through the very same dispatch path.
 //!
-//! Scope is deliberately narrow (首辅 ruling, T9.4 C): only the three forms
+//! Scope is deliberately narrow: only the three forms
 //! measured in the field — `<tool_call>`, `<function=NAME>`,
 //! `<parameter=KEY>VALUE`. Variants such as `<parameter name=…>` are **not**
 //! guessed; they land in [`TextCallScan::unparsed`] so we can see what a model
@@ -28,7 +28,7 @@ use serde_json::{Map, Value};
 use super::llm::ToolCall;
 
 /// How many calls one response may carry before the whole block is treated
-/// as malformed (防病态输入把一轮塞爆, 首辅 ruling B).
+/// as malformed (防病态输入把一轮塞爆).
 pub const MAX_TEXT_CALLS: usize = 8;
 
 /// The result of scanning one assistant message.
@@ -191,7 +191,7 @@ fn parse_block(block: &str) -> Result<ToolCall, String> {
 
 /// Value inference: only the unambiguous literal forms.
 ///
-/// Deliberately conservative (首辅 ruling): a quoted `"60"` stays a string —
+/// Deliberately conservative: a quoted `"60"` stays a string —
 /// the v2 parsers already tolerate numeric strings, and coercing here would
 /// hide what the model actually sent. No expressions, no unclosed JSON.
 pub fn infer_value(raw: &str) -> Value {

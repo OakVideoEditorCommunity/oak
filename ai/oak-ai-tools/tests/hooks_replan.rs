@@ -234,7 +234,7 @@ fn a_conflicting_placement_is_fed_back_and_the_retry_succeeds() {
 		other => panic!("expected a conflict, got {other:?}"),
 	};
 	assert!(feedback.retryable);
-	// `INVALID_PARAMS` carries two meanings and the hint serves both (T9.3):
+	// `INVALID_PARAMS` carries two meanings and the hint serves both:
 	// a shape error wants one field fixed, a placement conflict wants the
 	// timeline re-read and this item re-derived. This test is the *conflict*
 	// case, so both paths must be present — and specifically the re-read.
