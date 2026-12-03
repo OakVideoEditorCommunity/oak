@@ -1,4 +1,4 @@
-//! JSON Schemas of the v2 tools (T9.2) — a **separate** face from
+//! JSON Schemas of the v2 tools — a **separate** face from
 //! [`crate::schema`], which stays frozen at the 22 tools of T0.
 //!
 //! The documents are embedded rather than loaded from `ai/schema/tools/`
@@ -21,7 +21,7 @@ pub struct V2Tool {
 
 /// The v2 tool table.
 pub fn v2_tools() -> &'static [V2Tool] {
-	static TOOLS: [V2Tool; 2] = [
+	static TOOLS: [V2Tool; 7] = [
 		V2Tool {
 			name: "sequence.get_settings",
 			description: "Read a sequence's settings: name, width, height, \
@@ -34,6 +34,44 @@ pub fn v2_tools() -> &'static [V2Tool] {
 				interlaced). Only the fields you pass change; the edit is one \
 				undoable step.",
 			parameters: set_format_schema,
+		},
+		V2Tool {
+			name: "analysis.detect_silence",
+			description: "Detect silent intervals in a media file's audio with \
+				ffmpeg silencedetect. Returns {intervals, count}; each interval \
+				is {start, end, duration} in rational seconds {num, den}.",
+			parameters: detect_silence_schema,
+		},
+		V2Tool {
+			name: "analysis.detect_scenes",
+			description: "Detect scene-change points in a media file's video with \
+				ffmpeg scdet. Returns {points, count}; each point is {time, score} \
+				with time in rational seconds {num, den}.",
+			parameters: detect_scenes_schema,
+		},
+		V2Tool {
+			name: "analysis.detect_black",
+			description: "Detect black intervals in a media file's video with \
+				ffmpeg blackdetect. Returns {intervals, count}; each interval is \
+				{start, end, duration} in rational seconds {num, den}.",
+			parameters: detect_black_schema,
+		},
+		V2Tool {
+			name: "analysis.loudness",
+			description: "Measure EBU R128 loudness of a media file's audio with \
+				ffmpeg ebur128: integrated loudness (I, LUFS), loudness range \
+				(LRA, LU) and true peak (dBFS). A silent input reports \
+				`-inf` for a value; non-finite measurements are omitted from \
+				the result rather than emitted as JSON null.",
+			parameters: loudness_schema,
+		},
+		V2Tool {
+			name: "analysis.export_thumbnails",
+			description: "Export JPEG thumbnails from a media file with ffmpeg: \
+				either every `interval_sec` seconds or at explicit `times` \
+				(rational seconds {num, den} or frame indices). Returns the \
+				{paths, count} actually written under `outdir`.",
+			parameters: export_thumbnails_schema,
 		},
 	];
 
@@ -67,6 +105,137 @@ fn get_settings_schema() -> Value {
 /// `additionalProperties` stays **false** on purpose: a key that *looks*
 /// writable but is misspelled (`frameRate`) must be refused and named, never
 /// silently dropped. Ignorance is only licensed for the read-only echo.
+/// The five `analysis.*` schemas. Shared fragments keep the
+/// returned shapes identical across the three interval tools.
+fn src_property() -> Value {
+	json!({ "type": "string", "minLength": 1, "description": "Path to the media file to analyse." })
+}
+
+fn detect_silence_schema() -> Value {
+	json!({
+		"type": "object",
+		"properties": {
+			"src": src_property(),
+			"noise_db": {
+				"type": "number",
+				"minimum": -128,
+				"maximum": 0,
+				"default": -30,
+				"description": "Silence threshold in dBFS; anything quieter counts as silence."
+			},
+			"min_dur": {
+				"type": "number",
+				"minimum": 0,
+				"default": 0.5,
+				"description": "Minimum silence length in seconds."
+			}
+		},
+		"required": ["src"],
+		"additionalProperties": false
+	})
+}
+
+fn detect_scenes_schema() -> Value {
+	json!({
+		"type": "object",
+		"properties": {
+			"src": src_property(),
+			"threshold": {
+				"type": "number",
+				"minimum": 0,
+				"maximum": 100,
+				"default": 30,
+				"description": "Scene-change score threshold on scdet's [0, 100] scale; higher means fewer cuts."
+			}
+		},
+		"required": ["src"],
+		"additionalProperties": false
+	})
+}
+
+fn detect_black_schema() -> Value {
+	json!({
+		"type": "object",
+		"properties": {
+			"src": src_property(),
+			"min_dur": {
+				"type": "number",
+				"minimum": 0,
+				"default": 0.3,
+				"description": "Minimum black interval length in seconds."
+			},
+			"pix_th": {
+				"type": "number",
+				"minimum": 0,
+				"maximum": 1,
+				"default": 0.10,
+				"description": "Pixel luminance threshold; a pixel at or below it is black."
+			}
+		},
+		"required": ["src"],
+		"additionalProperties": false
+	})
+}
+
+fn loudness_schema() -> Value {
+	json!({
+		"type": "object",
+		"properties": {
+			"src": src_property()
+		},
+		"required": ["src"],
+		"additionalProperties": false
+	})
+}
+
+fn export_thumbnails_schema() -> Value {
+	json!({
+		"type": "object",
+		"properties": {
+			"src": src_property(),
+			"interval_sec": {
+				"type": "number",
+				"minimum": 0.1,
+				"description": "Seconds between thumbnails; must be >= 0.1 (one ffmpeg run per tick below that would be abusive). Required unless `times` is given."
+			},
+			"times": {
+				"type": "array",
+				"minItems": 1,
+				"maxItems": 240,
+				"description": "Explicit time points (at most 240: one ffmpeg run per point): each is rational seconds {\"num\", \"den\"} or a non-negative integer frame index (bare floats rejected). Required unless `interval_sec` is given.",
+				"items": {
+					"oneOf": [
+						{ "type": "integer", "minimum": 0 },
+						{
+							"type": "object",
+							"properties": {
+								"num": { "type": "integer", "minimum": 0 },
+								"den": { "type": "integer", "minimum": 1 }
+							},
+							"required": ["num"],
+							"additionalProperties": false
+						}
+					]
+				}
+			},
+			"outdir": {
+				"type": "string",
+				"minLength": 1,
+				"description": "Directory to write the JPEG thumbnails into (created if absent)."
+			},
+			"width": {
+				"type": "integer",
+				"minimum": 16,
+				"maximum": 8192,
+				"default": 320,
+				"description": "Thumbnail width in pixels; height follows the source aspect ratio."
+			}
+		},
+		"required": ["src", "outdir"],
+		"additionalProperties": false
+	})
+}
+
 fn set_format_schema() -> Value {
 	json!({
 		"type": "object",
@@ -141,7 +310,7 @@ pub fn v2_openai_tools() -> Vec<Value> {
 		.collect()
 }
 
-/// Runtime validation of a v2 call (T9.3): the frozen 22 are validated by
+/// Runtime validation of a v2 call: the frozen 22 are validated by
 /// [`crate::schema`] before the backend is entered; the v2 face must not be
 /// laxer, or `additionalProperties: false` becomes decoration.
 ///
@@ -282,7 +451,7 @@ mod tests {
 	#[test]
 	fn openai_envelopes_name_every_v2_tool() {
 		let tools = v2_openai_tools();
-		assert_eq!(tools.len(), 2);
+		assert_eq!(tools.len(), 7);
 		for tool in &tools {
 			assert_eq!(tool["type"], "function");
 			let name = tool["function"]["name"].as_str().expect("a name");

@@ -1,4 +1,4 @@
-//! OpenAI-compatible chat-completions client (T8.1).
+//! OpenAI-compatible chat-completions client.
 //!
 //! The protocol surface is deliberately small: one request shape, one
 //! response shape, one error enum. [`LlmClient`] is the seam every test
@@ -379,7 +379,7 @@ mod tests {
 	fn openai_tools_covers_the_frozen_registry() {
 		let registry = SchemaRegistry::load_default();
 		let tools = openai_tools(&registry);
-		assert_eq!(tools.len(), 22, "frozen T0 face");
+		assert_eq!(tools.len(), 22, "frozen face");
 		assert_eq!(tools[0]["type"], "function");
 		let name = tools[0]["function"]["name"].as_str().unwrap();
 		assert!(registry.get(name).is_some(), "unknown name {name}");

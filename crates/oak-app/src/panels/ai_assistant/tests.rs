@@ -4,7 +4,7 @@ use crate::ai::ToolLogEntry;
 // import them once for the whole test module instead of per-test.
 use crate::oakui::graphops;
 
-/// The T13B DeadStore flake (1 red in 9 full runs): `OAK_AI_API_KEY`
+/// The DeadStore flake (1 red in 9 full runs): `OAK_AI_API_KEY`
 /// is shared process state, and every test here constructs a panel
 /// that reads it (`from_env_and_keyring`), so a writer's
 /// set/remove window races any reader's `configured` snapshot.
@@ -105,6 +105,7 @@ fn error_i18n_key_maps_structured_codes() {
 		error_i18n_key("ENGINE_UNSUPPORTED"),
 		"ai.error.engine_unsupported"
 	);
+	assert_eq!(error_i18n_key("COST_LIMIT"), "ai.error.cost_limit");
 	assert_eq!(error_i18n_key("SOMETHING_NEW"), "ai.error.unknown");
 }
 
@@ -154,6 +155,7 @@ fn append_report_surfaces_a_stall_as_a_notice() {
 		text_fallback_calls: 0,
 		unparsed_text_calls: 0,
 		unparsed_text: None,
+		..Default::default()
 	};
 	append_report(&mut bubbles, &report);
 
@@ -192,6 +194,7 @@ fn append_report_reports_unparsed_text_markup() {
 		text_fallback_calls: 0,
 		unparsed_text_calls: 1,
 		unparsed_text: Some(raw.to_string()),
+		..Default::default()
 	};
 	append_report(&mut bubbles, &report);
 
@@ -221,6 +224,7 @@ fn append_report_reports_unparsed_text_markup() {
 	);
 }
 
+#[test]
 fn append_report_orders_tools_then_answer() {
 	let tool = |name: &str, outcome: &'static str| ToolLogEntry {
 		round: 1,
@@ -241,6 +245,7 @@ fn append_report_orders_tools_then_answer() {
 		text_fallback_calls: 0,
 		unparsed_text_calls: 0,
 		unparsed_text: None,
+		..Default::default()
 	};
 	append_report(&mut bubbles, &report);
 	assert_eq!(
@@ -275,6 +280,7 @@ fn capped_run_becomes_the_round_limit_notice() {
 		text_fallback_calls: 0,
 		unparsed_text_calls: 0,
 		unparsed_text: None,
+		..Default::default()
 	};
 	append_report(&mut bubbles, &report);
 	assert_eq!(
@@ -745,7 +751,7 @@ async fn settings_save_reports_a_failing_store_without_panicking(cx: &mut TestAp
 	assert!(!configured, "a dead store is not a configured AI");
 }
 
-/// Header truncation (T13B): the strip yields (`min_w_0` +
+/// Header truncation: the strip yields (`min_w_0` +
 /// `truncate`), the buttons don't (`flex_shrink_0`). Pinned as a
 /// source-level contract because layout needs a live window to
 /// *see*, and this is the assertion that fails first when someone
@@ -760,7 +766,7 @@ fn header_strip_yields_and_buttons_never_shrink() {
 	let strip_body = strip_fn.split("\n}\n").next().expect("body end");
 	assert!(
 		strip_body.contains("min_w_0()"),
-		"the strip must be shrinkable (T13B truncation fix)"
+		"the strip must be shrinkable (truncation fix)"
 	);
 	assert!(
 		strip_body.contains(".truncate()"),
@@ -783,7 +789,7 @@ fn header_strip_yields_and_buttons_never_shrink() {
 	}
 }
 
-/// T13B: the unconfigured strip now points at Settings, not at an
+/// The unconfigured strip now points at Settings, not at an
 /// env var — the key itself is what changed, so pin it.
 #[test]
 fn not_configured_copy_points_at_settings() {
@@ -801,7 +807,7 @@ fn not_configured_copy_points_at_settings() {
 	);
 }
 
-/// T13B: the two secret-error codes and the empty-key refusal all
+/// The two secret-error codes and the empty-key refusal all
 /// map to their own wording (never the generic "unknown error").
 #[test]
 fn secret_error_codes_map_to_their_own_copy() {
@@ -887,7 +893,7 @@ fn ai_keys_exist_in_every_language() {
 }
 
 // -----------------------------------------------------------------------
-// T8.5 — real-engine tool execution
+// real-engine tool execution
 // -----------------------------------------------------------------------
 
 use crate::ai::llm::ChatRequest;

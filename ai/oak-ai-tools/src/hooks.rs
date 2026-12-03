@@ -206,12 +206,17 @@ pub const TOOL_CLASSES: [(&str, OperationClass); 22] = [
 	("timeline.trim_clip", OperationClass::Edit),
 ];
 
-/// The v2 face's grading table (T9.2). Kept separate from [`TOOL_CLASSES`]
+/// The v2 face's grading table. Kept separate from [`TOOL_CLASSES`]
 /// so the frozen 22-tool table stays byte-identical; [`class_of_v2`]
 /// resolves a v2 name, and the dispatcher tries it only for v2 tools.
-pub const V2_TOOL_CLASSES: [(&str, OperationClass); 2] = [
+pub const V2_TOOL_CLASSES: [(&str, OperationClass); 7] = [
 	("sequence.get_settings", OperationClass::Read),
 	("sequence.set_format", OperationClass::Edit),
+	("analysis.detect_silence", OperationClass::Read),
+	("analysis.detect_scenes", OperationClass::Read),
+	("analysis.detect_black", OperationClass::Read),
+	("analysis.loudness", OperationClass::Read),
+	("analysis.export_thumbnails", OperationClass::Export),
 ];
 
 /// The grading of a v2 `tool`, or `None` when the v2 table has no entry.
@@ -680,13 +685,13 @@ fn check_frame(value: &Value, min_non_black: f64) -> Result<(), String> {
 			.decode(encoded)
 			.ok()
 			.ok_or_else(|| "`png_base64` is not valid base64".to_string())?;
-		if let Some(declared) = value.get("png_bytes").and_then(Value::as_u64) {
-			if declared != bytes.len() as u64 {
-				return Err(format!(
-					"`png_bytes` says {declared} but the payload decodes to {} bytes",
-					bytes.len()
-				));
-			}
+		if let Some(declared) = value.get("png_bytes").and_then(Value::as_u64)
+			&& declared != bytes.len() as u64
+		{
+			return Err(format!(
+				"`png_bytes` says {declared} but the payload decodes to {} bytes",
+				bytes.len()
+			));
 		}
 		let frame = Frame::from_png(&bytes).map_err(|err| format!("PNG does not decode: {err}"))?;
 		if u64::from(frame.width) != width || u64::from(frame.height) != height {

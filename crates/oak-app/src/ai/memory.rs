@@ -1,4 +1,4 @@
-//! `memory.*` — long-term memory tools backed by the **memlite** CLI (T11A).
+//! `memory.*` — long-term memory tools backed by the **memlite** CLI.
 //!
 //! The sovereign's instruction (2026-11-11): integrate memlite, **BM25 only**
 //! (no embedding service, no respire). The CLI is a separate process, so this
@@ -61,7 +61,7 @@ pub const GAP_PROJECT_SCOPE: &str = "oak.memory.no-project-scope";
 pub const RECALL_CONTENT_CHARS: usize = 400;
 /// `memory.show` is the "read it properly" tool, so it gets a larger cap.
 pub const SHOW_CONTENT_CHARS: usize = 4_000;
-/// Default number of hits (lead's ruling: 5).
+/// Default number of hits: 5.
 pub const DEFAULT_RECALL_LIMIT: usize = 5;
 /// Subprocess budget; the CLI is a local file operation, 10 s is generous.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);

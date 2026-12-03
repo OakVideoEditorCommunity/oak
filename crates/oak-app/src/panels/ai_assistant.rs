@@ -15,7 +15,7 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 //! The AI assistant panel (AI 助手): a chat surface over the built-in agent
-//! (T8.1's [`crate::ai`] module). The user types a line, the agent runs its
+//! ([`crate::ai`]). The user types a line, the agent runs its
 //! tool loop on the background executor — the UI thread never blocks on the
 //! LLM's HTTP call — and the reply plus every tool call land as bubbles.
 //!
@@ -80,11 +80,14 @@ pub fn error_i18n_key(code: &str) -> &'static str {
 		// different truth from "no project is open", so it gets its own
 		// wording instead of borrowing the real engine's error.
 		"ENGINE_UNSUPPORTED" => "ai.error.engine_unsupported",
-		// Saving to the system keyring (T13B): the codes come from
+		// Saving to the system keyring: the codes come from
 		// `ai::secrets::SecretError` and get their own wording so a
 		// failed save reads as a keyring problem, not "unknown error".
 		"AI_SECRET_UNAVAILABLE" => "ai.error.secret_unavailable",
 		"AI_SECRET_WRITE" => "ai.error.secret_write",
+		// A run stopped by the agent's own cost/token budget: a budget
+		// decision, not an unknown failure.
+		"COST_LIMIT" => "ai.error.cost_limit",
 		_ => "ai.error.unknown",
 	}
 }
@@ -97,6 +100,8 @@ pub fn outcome_i18n_key(outcome: &str) -> &'static str {
 		"rejected" => "ai.outcome.rejected",
 		"failed" => "ai.outcome.failed",
 		"unparsed" => "ai.outcome.unparsed",
+		"readback-failed" => "ai.outcome.readback-failed",
+		"cost-stopped" => "ai.outcome.cost-stopped",
 		_ => "ai.error.unknown",
 	}
 }
@@ -614,9 +619,9 @@ pub struct AiAssistantPanel<E: AppEngine> {
 	/// A 「新会话」 click on a non-empty conversation is pending
 	/// confirmation (the confirm bar renders while this is `true`).
 	pending_new_session: bool,
-	/// T13B: the settings view is open (three fields + save/cancel).
+	/// The settings view is open (three fields + save/cancel).
 	show_settings: bool,
-	/// T13B: the injected secret store. Production uses the system
+	/// The injected secret store. Production uses the system
 	/// keyring ([`KeyringStore`](crate::ai::secrets::KeyringStore));
 	/// tests swap in a `MemoryStore` and never touch the real keyring.
 	secrets: Box<dyn crate::ai::secrets::SecretStore>,
@@ -663,7 +668,7 @@ impl<E: AppEngine> AiAssistantPanel<E> {
 			input,
 			busy: false,
 			error: None,
-			// T13B: the same layered read the send path uses — env first,
+			// The same layered read the send path uses — env first,
 			// then the system keyring (the sovereign's settings UI).
 			configured: AiConfig::from_env_and_keyring().is_ok(),
 			agent: None,
@@ -841,7 +846,7 @@ impl<E: AppEngine> AiAssistantPanel<E> {
 			}
 		};
 
-		// --- tool execution (T8.5): resolve the engine's project handle ---
+		// --- tool execution: resolve the engine's project handle ---
 		let (project, engine_has_project) = {
 			let engine = self.engine.read(cx);
 			(engine.project_ref(), engine.project().is_some())
@@ -962,7 +967,7 @@ fn status_strip(
 	let Some(body) = body else {
 		return div().min_w_0();
 	};
-	// T13B header fix (see the `header` builder in `render`): the strip
+	// Header fix (see the `header` builder in `render`): the strip
 	// yields `min_w_0` and its text truncates, so a long status cannot
 	// push the buttons out — the buttons are `flex_shrink_0` instead.
 	div()
@@ -1212,7 +1217,7 @@ impl<E: AppEngine> Render for AiAssistantPanel<E> {
 
 		// The strip is a button while unconfigured: one click opens
 		// Settings (the old copy told users to set an env var before
-		// launch, which stopped being the only way in T13B).
+		// launch, which is no longer the only way).
 		let strip = status_strip(configured, busy, error.as_deref(), &colors);
 		let strip: AnyElement = if configured {
 			strip.into_any_element()
@@ -1241,7 +1246,7 @@ impl<E: AppEngine> Render for AiAssistantPanel<E> {
 			.px_2()
 			.py_1()
 			// Shrinking text first, `min_w_0` so it may actually shrink
-			// (T13B truncation fix): the strip yields, the buttons do not.
+			// (Truncation fix): the strip yields, the buttons do not.
 			.child(div().flex_1().min_w_0().child(strip))
 			.child(
 				// 设置 sits right of the status strip, left of 新会话 —
@@ -1355,7 +1360,7 @@ impl<E: AppEngine> Render for AiAssistantPanel<E> {
 			None
 		};
 
-		// The settings view (T13B): inline under the header, above the
+		// The settings view: inline under the header, above the
 		// transcript. State lives on the panel — never global.
 		let settings_view = if self.show_settings {
 			let settings_error = self.settings_error.clone();

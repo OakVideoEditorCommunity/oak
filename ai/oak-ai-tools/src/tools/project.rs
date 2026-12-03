@@ -5,7 +5,7 @@ use std::path;
 
 use crate::error::ToolError;
 use crate::timecode::{Rat, rate_arg};
-use crate::tools::common::{opt_str, req_str};
+use crate::tools::common::opt_str;
 
 /// `project.open`
 #[derive(Debug, Clone, PartialEq, Eq)]

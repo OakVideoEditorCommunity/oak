@@ -30,7 +30,7 @@ pub struct SetFormat {
 	pub interlaced: Option<bool>,
 }
 
-/// The three-part error every v2 parser returns (T9.3): what arrived, what
+/// The three-part error every v2 parser returns: what arrived, what
 /// is wrong, and the shape to send instead.
 ///
 /// The model sees only this text, so a message that stops at "invalid" makes
@@ -95,7 +95,7 @@ pub const STANDARD_RATES: [(f64, i64, i64); 8] = [
 ];
 
 /// Highest numerator that may be read as a plain frames-per-second value
-/// when a `{"num": n}` object omits `den` (首辅 ruling, T9.3).
+/// when a `{"num": n}` object omits `den`.
 ///
 /// The guard exists so that `{"num": 60000}` — an NTSC numerator whose
 /// meaning is `/1001` — is **refused** instead of being written as 60000 fps.
@@ -261,7 +261,7 @@ mod tests {
 		assert_eq!((r.num, r.den), (30000, 1001));
 	}
 
-	/// T9.3: the three shapes the field failure produced must now parse.
+	/// The three shapes the field failure produced must now parse.
 	#[test]
 	fn the_three_reported_shapes_now_parse() {
 		// (3) a quoted number
