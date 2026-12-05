@@ -32,7 +32,7 @@ pub enum HandleSide {
 
 /// A keyframe point with optional bezier control handles (offsets from the
 /// point, in normalized units).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct CurvePoint {
 	/// Input position, `0..1`.
 	pub x: f64,
@@ -42,6 +42,8 @@ pub struct CurvePoint {
 	pub handle_in: Option<CurveVec2>,
 	/// Control point offset for the outgoing segment.
 	pub handle_out: Option<CurveVec2>,
+	/// Whether the outgoing segment holds this value until the next point.
+	pub hold_out: bool,
 }
 
 impl CurvePoint {
@@ -58,6 +60,7 @@ impl CurvePoint {
 			y,
 			handle_in: None,
 			handle_out: None,
+			hold_out: false,
 		}
 	}
 
@@ -73,6 +76,7 @@ impl CurvePoint {
 			y,
 			handle_in: Some(offset),
 			handle_out: Some(offset),
+			hold_out: false,
 		}
 	}
 }
@@ -129,6 +133,9 @@ pub fn sample_curve(points: &[CurvePoint], x: f64) -> f64 {
 		.unwrap_or(points.len() - 2);
 	let p0 = &points[index];
 	let p1 = &points[index + 1];
+	if p0.hold_out {
+		return if x < p1.x { p0.y } else { p1.y };
+	}
 	let (c1, c2) = segment_controls(p0, p1);
 	sample_segment(
 		CurveVec2::new(p0.x, p0.y),
@@ -158,8 +165,8 @@ fn sample_segment(p0: CurveVec2, c1: CurveVec2, c2: CurveVec2, p1: CurveVec2, x:
 	cubic_bezier(p0, c1, c2, p1, t).y
 }
 
-/// Approximate the whole curve as a polyline (for painting). Each segment is
-/// sampled `samples` times.
+/// Approximate the whole curve as a polyline (for painting). Each continuous
+/// segment is sampled `samples` times. Hold segments have an exact step.
 pub fn polyline(points: &[CurvePoint], samples: usize) -> Vec<CurveVec2> {
 	let mut out = Vec::new();
 	if points.is_empty() {
@@ -168,6 +175,11 @@ pub fn polyline(points: &[CurvePoint], samples: usize) -> Vec<CurveVec2> {
 	out.push(CurveVec2::new(points[0].x, points[0].y));
 	for window in points.windows(2) {
 		let (p0, p1) = (&window[0], &window[1]);
+		if p0.hold_out {
+			out.push(CurveVec2::new(p1.x, p0.y));
+			out.push(CurveVec2::new(p1.x, p1.y));
+			continue;
+		}
 		let (c1, c2) = segment_controls(p0, p1);
 		let p0v = CurveVec2::new(p0.x, p0.y);
 		let p1v = CurveVec2::new(p1.x, p1.y);
@@ -306,6 +318,34 @@ mod tests {
 	}
 
 	#[test]
+	fn hold_segment_draws_horizontal_then_vertical_even_with_an_incoming_handle() {
+		let points = [
+			CurvePoint {
+				hold_out: true,
+				..CurvePoint::new(0.0, 0.25)
+			},
+			CurvePoint {
+				handle_in: Some(CurveVec2::new(-0.25, 0.1)),
+				..CurvePoint::new(0.5, 0.75)
+			},
+			CurvePoint::new(1.0, 0.5),
+		];
+		let line = polyline(&points, 4);
+		assert_eq!(
+			&line[..3],
+			&[
+				CurveVec2::new(0.0, 0.25),
+				CurveVec2::new(0.5, 0.25),
+				CurveVec2::new(0.5, 0.75),
+			]
+		);
+		assert_eq!(line.len(), 7, "only the continuous segment is sampled");
+		assert_eq!(line.last(), Some(&CurveVec2::new(1.0, 0.5)));
+		assert_eq!(sample_curve(&points, 0.499), 0.25);
+		assert_eq!(sample_curve(&points, 0.5), 0.75);
+	}
+
+	#[test]
 	fn hit_test_finds_nearest_point() {
 		let points = vec![
 			CurvePoint::new(0.1, 0.1),
@@ -334,6 +374,7 @@ mod tests {
 			y: 0.5,
 			handle_in: Some(CurveVec2::new(-0.1, -0.1)),
 			handle_out: Some(CurveVec2::new(0.1, 0.1)),
+			..Default::default()
 		}];
 		// The outgoing handle endpoint sits at (0.3, 0.6).
 		let hit = hit_test_handle(&points, CurveVec2::new(0.31, 0.61), 0.05);

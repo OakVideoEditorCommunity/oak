@@ -661,19 +661,31 @@ pub fn remove_sdk_keyframe(
 		.map(|_| ())
 }
 
-/// RAII guard for wrapping multi-command keyframe edits in one undo entry.
-struct UndoGroupGuard(bool);
+/// Rolls back a multi-command keyframe edit unless explicitly committed.
+struct UndoGroupGuard {
+	pending: bool,
+}
 
 impl UndoGroupGuard {
-	fn begin(name: &str) -> Self {
-		Self(quercus_engine_rs::node::undo_group_begin(name))
+	fn begin(name: &str) -> Result<Self, String> {
+		if !quercus_engine_rs::node::undo_group_begin(name) {
+			return Err("keyframe: could not begin undo group".into());
+		}
+		Ok(Self { pending: true })
+	}
+
+	fn commit(mut self) -> Result<(), String> {
+		self.pending = false;
+		quercus_engine_rs::node::undo_group_end()
+			.then_some(())
+			.ok_or_else(|| "keyframe: could not close undo group".into())
 	}
 }
 
 impl Drop for UndoGroupGuard {
 	fn drop(&mut self) {
-		if self.0 {
-			let _ = quercus_engine_rs::node::undo_group_end();
+		if self.pending && !quercus_engine_rs::node::undo_group_abort() {
+			eprintln!("[keyframe] could not roll back undo group");
 		}
 	}
 }
@@ -685,6 +697,19 @@ pub fn replace_sdk_keyframes(
 	input_id: &str,
 	keyframes: &[super::engine::EffectKeyframe],
 	tb: (i64, i64),
+) -> Result<(), String> {
+	replace_sdk_keyframes_with(session, node, input_id, keyframes, tb, |command| {
+		session.execute(command).map(|_| ())
+	})
+}
+
+fn replace_sdk_keyframes_with(
+	session: &quercus_engine_rs::editor::EditorSession,
+	node: NodeId,
+	input_id: &str,
+	keyframes: &[super::engine::EffectKeyframe],
+	tb: (i64, i64),
+	mut execute: impl FnMut(EditCommand) -> Result<(), String>,
 ) -> Result<(), String> {
 	let snapshot = session
 		.parameters(node)
@@ -715,9 +740,9 @@ pub fn replace_sdk_keyframes(
 		encoded.push((time, pod, kf.interpolation, kf.bezier_in, kf.bezier_out));
 	}
 
-	let _guard = UndoGroupGuard::begin("Edit Keyframes");
+	let group = UndoGroupGuard::begin("Edit Keyframes")?;
 	for old_time in old_times {
-		session.execute(EditCommand::RemoveNodeKeyframe {
+		execute(EditCommand::RemoveNodeKeyframe {
 			node,
 			input_id: input_id.into(),
 			element: -1,
@@ -725,7 +750,7 @@ pub fn replace_sdk_keyframes(
 		})?;
 	}
 	for (time, pod, interpolation, bezier_in, bezier_out) in encoded {
-		session.execute(EditCommand::UpsertNodeKeyframe {
+		execute(EditCommand::UpsertNodeKeyframe {
 			node,
 			input_id: input_id.into(),
 			element: -1,
@@ -736,7 +761,7 @@ pub fn replace_sdk_keyframes(
 			bezier_out,
 		})?;
 	}
-	Ok(())
+	group.commit()
 }
 
 /// Returns the `combo_option` text properties of a parameter.
@@ -967,4 +992,73 @@ pub fn effect_params(p: &ProjectRef, effect: NodeId) -> Option<Vec<super::engine
 /// Converts an SDK node id into the app's widget-facing identity id.
 fn graphops_id(node: quercus_engine_rs::node::NodeId) -> NodeId {
 	super::graphops::id_of(node.raw()).unwrap_or(node)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::super::engine::{EffectKeyframe, EffectKeyframeInterpolation, EffectValue};
+	use super::*;
+	use crate::widgets::timeline::Frame;
+	use quercus_engine_rs::editor::EditorSession;
+	use quercus_engine_rs::node::{Project, undo_count};
+
+	#[test]
+	fn failed_keyframe_replacement_restores_track_and_leaves_no_history_entry() {
+		let _lock = super::super::graphops::test_lock();
+		let session = EditorSession::from_project(Project::new()).expect("editor session");
+		let host = session.project().create_clip().expect("clip");
+		let node = session
+			.execute(EditCommand::EffectInsert {
+				host,
+				index: 0,
+				type_id: "org.olivevideoeditor.Olive.blur".into(),
+			})
+			.expect("insert blur")
+			.primary
+			.expect("blur node");
+		let input = "radius_in";
+		let tb = (1, 25);
+		let key = |frame, value| EffectKeyframe {
+			frame: Frame(frame),
+			time_num: frame,
+			time_den: 25,
+			value: EffectValue::Float(value),
+			interpolation: EffectKeyframeInterpolation::Bezier,
+			bezier_in: (-0.01, -0.5),
+			bezier_out: (0.01, 0.5),
+		};
+		let track = || {
+			params_from_sdk(&session.parameters(node).expect("effect parameters"), "")
+				.into_iter()
+				.find(|p| p.input_id == input)
+				.expect("radius parameter")
+				.keyframes
+		};
+		replace_sdk_keyframes(&session, node, input, &[key(0, 2.0), key(10, 3.0)], tb)
+			.expect("seed track");
+		let original = track();
+		assert_eq!(original.len(), 2);
+		let history = undo_count();
+
+		let replacement = [key(2, 4.0), key(12, 5.0)];
+		let mut successful_commands = 0;
+		let error =
+			replace_sdk_keyframes_with(&session, node, input, &replacement, tb, |command| {
+				if successful_commands == 3 {
+					assert!(matches!(command, EditCommand::UpsertNodeKeyframe { .. }));
+					return Err("injected upsert failure".into());
+				}
+				session.execute(command)?;
+				successful_commands += 1;
+				Ok(())
+			})
+			.expect_err("second upsert should fail");
+		assert_eq!(error, "injected upsert failure");
+		assert_eq!(track(), original);
+		assert_eq!(undo_count(), history);
+
+		replace_sdk_keyframes(&session, node, input, &replacement, tb)
+			.expect("a retry can open and commit a new group");
+		assert_eq!(undo_count(), history + 1);
+	}
 }

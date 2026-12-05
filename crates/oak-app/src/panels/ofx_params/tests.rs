@@ -1388,12 +1388,14 @@ fn curve_from_editor_recovers_slopes_from_handles_and_neighbours() {
 			y: 0.0,
 			handle_in: None,
 			handle_out: Some(v(1.0 / 3.0, 0.1)),
+			..Default::default()
 		},
 		CurvePoint {
 			x: 1.0,
 			y: 1.0,
 			handle_in: Some(v(-1.0 / 3.0, -0.1)),
 			handle_out: None,
+			..Default::default()
 		},
 	];
 	let c = curve_from_editor(&points, unit);
@@ -1408,12 +1410,14 @@ fn curve_from_editor_recovers_slopes_from_handles_and_neighbours() {
 			y: 0.0,
 			handle_in: None,
 			handle_out: Some(v(0.1, 0.1)),
+			..Default::default()
 		},
 		CurvePoint {
 			x: 0.5,
 			y: 1.0,
 			handle_in: None,
 			handle_out: None,
+			..Default::default()
 		},
 	];
 	let c = curve_from_editor(&points, unit);
@@ -1427,12 +1431,14 @@ fn curve_from_editor_recovers_slopes_from_handles_and_neighbours() {
 			y: 1.0,
 			handle_in: None,
 			handle_out: None,
+			..Default::default()
 		},
 		CurvePoint {
 			x: 0.5,
 			y: 0.0,
 			handle_in: Some(v(-0.1, 0.3)),
 			handle_out: None,
+			..Default::default()
 		},
 	];
 	let c = curve_from_editor(&points, unit);
@@ -3861,6 +3867,37 @@ fn effect_param_keyframable_gates_and_navigation_queries() {
 }
 
 #[test]
+fn ordinary_keyframe_curve_holds_until_the_next_key() {
+	use crate::widgets::curve_editor::sample_curve;
+
+	let key = |frame, value, interpolation| EffectKeyframe {
+		frame: Frame(frame),
+		time_num: frame,
+		time_den: 25,
+		value: NodeValue::Float(value),
+		interpolation,
+		bezier_in: (0.0, 0.0),
+		bezier_out: (0.0, 0.0),
+	};
+	let keys = [
+		key(0, 2.0, EffectKeyframeInterpolation::Hold),
+		key(10, 8.0, EffectKeyframeInterpolation::Linear),
+		key(20, 4.0, EffectKeyframeInterpolation::Linear),
+	];
+	let domain = (0.0, 20.0, 0.0, 10.0);
+	let points = keyframes_to_editor_points(&keys, domain, (1, 25));
+	assert_eq!(sample_curve(&points, 0.25), 0.2);
+	assert_eq!(sample_curve(&points, 0.499), 0.2);
+	assert_eq!(sample_curve(&points, 0.5), 0.8);
+	assert!((sample_curve(&points, 0.75) - 0.6).abs() < 1e-6);
+
+	let mut linear_keys = keys;
+	linear_keys[0].interpolation = EffectKeyframeInterpolation::Linear;
+	let linear = keyframes_to_editor_points(&linear_keys, domain, (1, 25));
+	assert!(!curve_points_close(&points, &linear));
+}
+
+#[test]
 fn keyframe_curve_coordinate_roundtrip_and_frame_separation() {
 	let tb = (1001, 30000); // 29.97 NTSC
 	let r10 = quercus_engine_rs::types::Rational::new(10 * 1001, 30000);
@@ -3994,6 +4031,7 @@ fn keyframe_curve_coordinate_roundtrip_and_frame_separation() {
 		y: 0.5,
 		handle_in: Some(crate::widgets::curve_editor::CurveVec2::new(0.2, 0.0)),
 		handle_out: Some(crate::widgets::curve_editor::CurveVec2::new(-0.2, 0.0)),
+		..Default::default()
 	}];
 	let clamped = editor_points_to_keyframes(&inverted_pts, &[], domain, ValueType::Float, (1, 25));
 	assert!(clamped[0].bezier_in.0 <= 0.0);
@@ -5116,6 +5154,20 @@ async fn real_engine_curve_editor_drag_creates_single_undo_entry_and_parametric_
 	);
 	let p1_mid = point(p1_start.x, canvas_top + px(60.0));
 	let p1_end = point(p1_start.x, canvas_top + px(75.0));
+	visual.simulate_mouse_down(p1_start, MouseButton::Left, Modifiers::default());
+	visual.simulate_mouse_move(p1_mid, MouseButton::Left, Modifiers::default());
+	visual.simulate_mouse_move(p1_end, MouseButton::Left, Modifiers::default());
+	cx.run_until_parked();
+	assert!(visual.read(|app| curve_editor.read(app).is_dragging()));
+	visual.simulate_keystrokes("escape");
+	visual.simulate_mouse_move(p1_mid, MouseButton::Left, Modifiers::default());
+	visual.simulate_mouse_up(p1_mid, MouseButton::Left, Modifiers::default());
+	cx.run_until_parked();
+	visual.read(|app| {
+		assert_eq!(curve_editor.read(app).points(), pts_before.as_slice());
+		assert_eq!(engine.read(app).history_entries().len(), history_before);
+	});
+
 	visual.simulate_mouse_down(p1_start, MouseButton::Left, Modifiers::default());
 	visual.simulate_mouse_move(p1_mid, MouseButton::Left, Modifiers::default());
 	visual.simulate_mouse_move(p1_end, MouseButton::Left, Modifiers::default());

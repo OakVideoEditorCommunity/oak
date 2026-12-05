@@ -353,6 +353,10 @@ impl Render for CurveEditor {
 			)
 			.on_drag_move(cx.listener(
 				|this, event: &DragMoveEvent<Arc<RwLock<CurveDrag>>>, _window, cx| {
+					// GPUI keeps the drag payload until mouse-up, even after Escape.
+					if !this.dragging {
+						return;
+					}
 					let drag = event.drag(cx).clone();
 					let target = drag.read().unwrap().target;
 					let pos = this.normalize(event.event.position);

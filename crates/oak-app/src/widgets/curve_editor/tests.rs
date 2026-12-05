@@ -278,8 +278,21 @@ async fn escape_cancels_drag_without_emitting_drag_finished_or_inverting_handles
 		MouseButton::Left,
 		Modifiers::none(),
 	);
+	visual.simulate_mouse_move(
+		point(px(5.0), px(65.0)),
+		MouseButton::Left,
+		Modifiers::none(),
+	);
 	cx.run_until_parked();
-	assert!(visual.read(|app| host.read(app).editor.read(app).is_dragging()));
+	visual.read(|app| {
+		let host = host.read(app);
+		assert!(host.editor.read(app).is_dragging());
+		assert!(
+			host.events
+				.iter()
+				.any(|event| matches!(event, CurveEditorEvent::PointMoved { .. }))
+		);
+	});
 
 	visual.simulate_keystrokes("escape");
 	cx.run_until_parked();
@@ -303,6 +316,22 @@ async fn escape_cancels_drag_without_emitting_drag_finished_or_inverting_handles
 		finished_count, 0,
 		"escape cancel must not emit DragFinished"
 	);
+
+	let event_count = visual.read(|app| host.read(app).events.len());
+	let end = point(px(5.0), px(40.0));
+	visual.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+	visual.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+	cx.run_until_parked();
+	visual.read(|app| {
+		let host = host.read(app);
+		assert_eq!(host.editor.read(app).points(), demo_points().as_slice());
+		assert_eq!(
+			host.events.len(),
+			event_count,
+			"cancelled drag emitted an edit"
+		);
+		assert!(!host.editor.read(app).is_dragging());
+	});
 
 	// Directly verify handle clamping prevents inverted Bezier handle X offsets.
 	visual.update(|_window, cx| {

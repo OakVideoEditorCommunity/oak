@@ -624,6 +624,7 @@ fn curve_point_to_editor(
 		y,
 		handle_in,
 		handle_out,
+		..Default::default()
 	}
 }
 
@@ -815,6 +816,7 @@ fn keyframes_to_editor_points(
 				y,
 				handle_in,
 				handle_out,
+				hold_out: k.interpolation == EffectKeyframeInterpolation::Hold,
 			}
 		})
 		.collect()
@@ -899,15 +901,14 @@ fn editor_points_to_keyframes(
 	out
 }
 
-/// Cheap curve equality for the per-render re-sync (epsilon on
-/// coordinates; handles compared too).
+/// Cheap curve equality for the per-render re-sync.
 ///
 /// `a` and `b` are two normalized point lists, e.g. the editor's current
 /// points versus the ones re-derived from the engine snapshot. Returns
 /// `true` only for equal lengths and every point matching within `1e-6` on
 /// `x`/`y` and on both handles (`None` matches only `None`). The per-render
-/// sync uses this to skip `set_points` when nothing changed, which keeps an
-/// in-progress drag from being reset.
+/// sync also checks the outgoing Hold flag before deciding whether to replace
+/// the editor points.
 fn curve_points_close(
 	a: &[crate::widgets::curve_editor::CurvePoint],
 	b: &[crate::widgets::curve_editor::CurvePoint],
@@ -922,7 +923,8 @@ fn curve_points_close(
 	};
 	a.len() == b.len()
 		&& a.iter().zip(b.iter()).all(|(a, b)| {
-			vec_close(&CurveVec2::new(a.x, a.y), &CurveVec2::new(b.x, b.y))
+			a.hold_out == b.hold_out
+				&& vec_close(&CurveVec2::new(a.x, a.y), &CurveVec2::new(b.x, b.y))
 				&& handle_close(&a.handle_in, &b.handle_in)
 				&& handle_close(&a.handle_out, &b.handle_out)
 		})
