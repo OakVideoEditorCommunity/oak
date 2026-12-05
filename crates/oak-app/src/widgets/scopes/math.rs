@@ -113,6 +113,103 @@ pub fn decay_peak(peak: f32, level: f32, decay_per_frame: f32) -> f32 {
 	}
 }
 
+/// Display text for silence on the audio meter (`-∞`).
+pub const SILENCE_SYMBOL: &str = "-∞";
+
+/// Levels at or below this decibel threshold render as silence (`-∞`).
+pub const SILENCE_DB_THRESHOLD: f32 = -96.0;
+
+/// Standard reference marks (in dBFS) ordered from highest to lowest layout
+/// priority (`0`, `-∞`, `-6`, `-20`, `-12`) so narrow meters drop minor ticks
+/// gracefully.
+pub const METER_SCALE_DB: &[f32] = &[0.0, f32::NEG_INFINITY, -6.0, -20.0, -12.0];
+
+/// Convert a linear amplitude (`0.0..=1.0`, or higher for hot signals) to dBFS.
+///
+/// Non-positive and non-finite inputs (`NaN`, `±inf`) return
+/// [`f32::NEG_INFINITY`].
+pub fn linear_to_db(level: f32) -> f32 {
+	if !level.is_finite() || level <= 0.0 {
+		return f32::NEG_INFINITY;
+	}
+	20.0 * level.log10()
+}
+
+/// Convert a decibel value (`dBFS`) back to a linear amplitude.
+///
+/// Non-finite inputs (`NaN`, `±inf`) return `0.0`.
+pub fn db_to_linear(db: f32) -> f32 {
+	if !db.is_finite() {
+		return 0.0;
+	}
+	10.0_f32.powf(db / 20.0)
+}
+
+fn round_db_tenth(db: f32) -> f32 {
+	let rounded = (db * 10.0).round() / 10.0;
+	if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+/// Format a decibel value as a full peak readout (e.g. `0.0 dB`, `-6.0 dB`,
+/// `+1.5 dB`), rendering silence and invalid values as [`SILENCE_SYMBOL`].
+pub fn format_db(db: f32) -> String {
+	if !db.is_finite() || db <= SILENCE_DB_THRESHOLD {
+		return SILENCE_SYMBOL.to_string();
+	}
+	let rounded = round_db_tenth(db);
+	if rounded > 0.0 {
+		format!("+{rounded:.1} dB")
+	} else {
+		format!("{rounded:.1} dB")
+	}
+}
+
+/// Convert a linear amplitude to its formatted decibel readout.
+pub fn format_level_db(level: f32) -> String {
+	format_db(linear_to_db(level))
+}
+
+/// Format a decibel value compactly without `" dB"` for narrow layouts.
+pub fn format_db_compact(db: f32) -> String {
+	if !db.is_finite() || db <= SILENCE_DB_THRESHOLD {
+		return SILENCE_SYMBOL.to_string();
+	}
+	let rounded = round_db_tenth(db);
+	if rounded.abs() >= 10.0 {
+		let whole = rounded.round();
+		let whole = if whole == 0.0 { 0.0 } else { whole };
+		if whole > 0.0 {
+			format!("+{whole:.0}")
+		} else {
+			format!("{whole:.0}")
+		}
+	} else if rounded > 0.0 {
+		format!("+{rounded:.1}")
+	} else {
+		format!("{rounded:.1}")
+	}
+}
+
+/// Format a decibel tick mark label (e.g. `0`, `-6`, `-12`, `-20`, `-∞`).
+pub fn format_db_scale_label(db: f32) -> String {
+	if !db.is_finite() || db <= SILENCE_DB_THRESHOLD {
+		return SILENCE_SYMBOL.to_string();
+	}
+	let whole = db.round();
+	let whole = if whole == 0.0 { 0.0 } else { whole };
+	format!("{whole:.0}")
+}
+
+/// Return the maximum finite positive level across `levels`, or `0.0` if empty
+/// or containing no finite positive sample.
+pub fn peak_level(levels: &[f32]) -> f32 {
+	levels
+		.iter()
+		.copied()
+		.filter(|level| level.is_finite() && *level > 0.0)
+		.fold(0.0_f32, f32::max)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -335,5 +432,75 @@ mod tests {
 		assert_eq!(decay_peak(0.8, f32::NAN, 0.1), 0.7);
 		assert_eq!(decay_peak(f32::NAN, 0.5, 0.1), 0.5);
 		assert_eq!(decay_peak(0.8, f32::INFINITY, 0.1), 0.7);
+	}
+
+	#[test]
+	fn linear_to_db_and_db_to_linear_accuracy() {
+		assert!((linear_to_db(1.0) - 0.0).abs() < 1e-6);
+		assert!((linear_to_db(0.5) - (-6.0206)).abs() < 1e-3);
+		assert!((linear_to_db(db_to_linear(-6.0)) - (-6.0)).abs() < 1e-5);
+		assert!((linear_to_db(0.1) - (-20.0)).abs() < 1e-5);
+		assert!((linear_to_db(2.0) - 6.0206).abs() < 1e-3);
+
+		assert_eq!(linear_to_db(0.0), f32::NEG_INFINITY);
+		assert_eq!(linear_to_db(-0.5), f32::NEG_INFINITY);
+		assert_eq!(linear_to_db(f32::NAN), f32::NEG_INFINITY);
+		assert_eq!(linear_to_db(f32::INFINITY), f32::NEG_INFINITY);
+		assert_eq!(linear_to_db(f32::NEG_INFINITY), f32::NEG_INFINITY);
+
+		assert!((db_to_linear(0.0) - 1.0).abs() < 1e-6);
+		assert!((db_to_linear(-20.0) - 0.1).abs() < 1e-6);
+		assert_eq!(db_to_linear(f32::NAN), 0.0);
+		assert_eq!(db_to_linear(f32::INFINITY), 0.0);
+		assert_eq!(db_to_linear(f32::NEG_INFINITY), 0.0);
+	}
+
+	#[test]
+	fn format_db_helpers_cover_key_points_and_silence() {
+		assert_eq!(format_db(0.0), "0.0 dB");
+		assert_eq!(format_db(-6.0), "-6.0 dB");
+		assert_eq!(format_db(-20.0), "-20.0 dB");
+		assert_eq!(format_db(-0.04), "0.0 dB");
+		assert_eq!(format_db(1.5), "+1.5 dB");
+
+		assert_eq!(format_level_db(1.0), "0.0 dB");
+		assert_eq!(format_level_db(db_to_linear(-6.0)), "-6.0 dB");
+		assert_eq!(format_level_db(0.1), "-20.0 dB");
+		assert_eq!(format_level_db(0.0), SILENCE_SYMBOL);
+
+		for silent in [
+			0.0, -0.1, // ensure negative linear treated in format_level_db below
+		] {
+			assert_eq!(format_level_db(silent), SILENCE_SYMBOL);
+		}
+		for invalid_db in [-96.0, -120.0, f32::NEG_INFINITY, f32::NAN, f32::INFINITY] {
+			assert_eq!(format_db(invalid_db), SILENCE_SYMBOL);
+			assert_eq!(format_db_compact(invalid_db), SILENCE_SYMBOL);
+			assert_eq!(format_db_scale_label(invalid_db), SILENCE_SYMBOL);
+		}
+
+		assert_eq!(format_db_compact(0.0), "0.0");
+		assert_eq!(format_db_compact(-0.04), "0.0");
+		assert_eq!(format_db_compact(1.5), "+1.5");
+		assert_eq!(format_db_compact(-6.0), "-6.0");
+		assert_eq!(format_db_compact(-12.4), "-12");
+		assert_eq!(format_db_compact(-20.0), "-20");
+
+		assert_eq!(format_db_scale_label(0.0), "0");
+		assert_eq!(format_db_scale_label(-0.4), "0");
+		assert_eq!(format_db_scale_label(-6.0), "-6");
+		assert_eq!(format_db_scale_label(-12.0), "-12");
+		assert_eq!(format_db_scale_label(-20.0), "-20");
+	}
+
+	#[test]
+	fn peak_level_handles_empty_and_invalid_inputs() {
+		assert_eq!(peak_level(&[]), 0.0);
+		assert_eq!(peak_level(&[0.25, 0.75, 0.5]), 0.75);
+		assert_eq!(
+			peak_level(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5, 0.0]),
+			0.0
+		);
+		assert_eq!(peak_level(&[f32::NAN, 0.1, f32::INFINITY, 0.5, -1.0]), 0.5);
 	}
 }
