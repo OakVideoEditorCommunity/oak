@@ -57,6 +57,16 @@ pub enum CurveEditorEvent {
 		/// The new point.
 		point: CurvePoint,
 	},
+	/// A point or handle drag gesture started.
+	DragStarted {
+		/// The control's stable id.
+		control: usize,
+	},
+	/// A point or handle drag gesture finished.
+	DragFinished {
+		/// The control's stable id.
+		control: usize,
+	},
 }
 
 /// What a drag gesture is editing.
@@ -92,6 +102,12 @@ pub struct CurveEditor {
 	bounds: Bounds<Pixels>,
 	/// Hit target recorded on mouse-down, consumed when the drag starts.
 	pending_drag: Option<DragTarget>,
+	/// True while a point or handle drag is actively in flight.
+	dragging: bool,
+	/// Curve snapshot taken when a drag starts, restored on Escape cancel.
+	drag_origin_points: Option<Vec<CurvePoint>>,
+	/// Optional host scope so identically numbered controls in sibling panels do not collide.
+	element_scope: Option<usize>,
 }
 
 impl CurveEditor {
@@ -108,7 +124,15 @@ impl CurveEditor {
 			focus_handle: cx.focus_handle(),
 			bounds: Bounds::default(),
 			pending_drag: None,
+			dragging: false,
+			drag_origin_points: None,
+			element_scope: None,
 		}
+	}
+
+	/// Assigns an element ID scope (such as the owning effect ID) to isolate sibling editors.
+	pub fn set_element_scope(&mut self, scope: usize) {
+		self.element_scope = Some(scope);
 	}
 
 	/// The current working copy of the curve.
@@ -119,7 +143,35 @@ impl CurveEditor {
 	/// Whether a point/handle drag is in progress (hosts must not push a
 	/// `set_points` re-sync mid-drag — it would steal the gesture).
 	pub fn is_dragging(&self) -> bool {
-		self.pending_drag.is_some()
+		self.dragging || self.pending_drag.is_some()
+	}
+
+	/// Ends any active drag gesture and emits [`CurveEditorEvent::DragFinished`].
+	fn finish_drag(&mut self, cx: &mut Context<Self>) {
+		self.pending_drag = None;
+		self.drag_origin_points = None;
+		if self.dragging {
+			self.dragging = false;
+			cx.emit(CurveEditorEvent::DragFinished {
+				control: self.control,
+			});
+			cx.notify();
+		}
+	}
+
+	/// Cancels an active drag gesture, restoring the curve to its pre-drag points
+	/// without emitting [`CurveEditorEvent::DragFinished`].
+	fn cancel_drag(&mut self, cx: &mut Context<Self>) {
+		self.pending_drag = None;
+		if self.dragging {
+			self.dragging = false;
+			if let Some(origin) = self.drag_origin_points.take() {
+				self.points = origin;
+			}
+			cx.notify();
+		} else {
+			self.drag_origin_points = None;
+		}
 	}
 
 	/// Apply the host's reconciled curve and repaint.
@@ -211,7 +263,11 @@ impl CurveEditor {
 		let Some(point) = self.points.get_mut(index) else {
 			return;
 		};
-		let offset = CurveVec2::new(pos.x - point.x, pos.y - point.y);
+		let dx = match side {
+			HandleSide::In => (pos.x - point.x).min(0.0),
+			HandleSide::Out => (pos.x - point.x).max(0.0),
+		};
+		let offset = CurveVec2::new(dx, pos.y - point.y);
 		match side {
 			HandleSide::In => point.handle_in = Some(offset),
 			HandleSide::Out => point.handle_out = Some(offset),
@@ -264,17 +320,26 @@ impl Render for CurveEditor {
 		let points = self.points.clone();
 		let control = self.control;
 
+		let element_id = match self.element_scope {
+			Some(scope) => ElementId::Name(gpui_kit::SharedString::from(format!(
+				"gpui-widgets-curve-{scope}-{control}"
+			))),
+			None => ElementId::named_usize("gpui-widgets-curve", control),
+		};
+
 		div()
-			.id(ElementId::named_usize("gpui-widgets-curve", control))
+			.id(element_id)
 			.h(px(EDITOR_HEIGHT))
 			.rounded_md()
 			.bg(colors.background)
 			.border_1()
 			.border_color(colors.border)
 			.overflow_hidden()
+			.track_focus(&self.focus_handle)
 			.on_mouse_down(
 				MouseButton::Left,
-				cx.listener(|this, event: &MouseDownEvent, _window, _cx| {
+				cx.listener(|this, event: &MouseDownEvent, window, cx| {
+					window.focus(&this.focus_handle, cx);
 					this.pending_drag = Some(this.hit_test(event.position));
 				}),
 			)
@@ -288,6 +353,10 @@ impl Render for CurveEditor {
 			)
 			.on_drag_move(cx.listener(
 				|this, event: &DragMoveEvent<Arc<RwLock<CurveDrag>>>, _window, cx| {
+					// GPUI keeps the drag payload until mouse-up, even after Escape.
+					if !this.dragging {
+						return;
+					}
 					let drag = event.drag(cx).clone();
 					let target = drag.read().unwrap().target;
 					let pos = this.normalize(event.event.position);
@@ -300,6 +369,18 @@ impl Render for CurveEditor {
 					}
 				},
 			))
+			.on_mouse_up(
+				MouseButton::Left,
+				cx.listener(|this, _event: &gpui_kit::MouseUpEvent, _window, cx| {
+					this.finish_drag(cx);
+				}),
+			)
+			.on_mouse_up_out(
+				MouseButton::Left,
+				cx.listener(|this, _event: &gpui_kit::MouseUpEvent, _window, cx| {
+					this.finish_drag(cx);
+				}),
+			)
 			.on_click(cx.listener(|this, event: &ClickEvent, _window, cx| {
 				if event.click_count() >= 2 {
 					this.add_point(this.normalize(event.position()), cx);
@@ -307,7 +388,7 @@ impl Render for CurveEditor {
 			}))
 			.on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
 				if matches!(event.keystroke.key.as_str(), "escape") {
-					this.pending_drag = None;
+					this.cancel_drag(cx);
 				}
 				cx.notify();
 			}))
@@ -334,8 +415,15 @@ fn curve_ghost(
 	cx: &mut App,
 	entity: Entity<CurveEditor>,
 ) -> Entity<CurveGhost> {
-	entity.update(cx, |this, _| {
+	entity.update(cx, |this, cx| {
 		let target = this.pending_drag.take().unwrap_or(DragTarget::None);
+		if target != DragTarget::None && !this.dragging {
+			this.drag_origin_points = Some(this.points.clone());
+			this.dragging = true;
+			cx.emit(CurveEditorEvent::DragStarted {
+				control: this.control,
+			});
+		}
 		if let Ok(mut drag) = drag.write() {
 			drag.target = target;
 		}

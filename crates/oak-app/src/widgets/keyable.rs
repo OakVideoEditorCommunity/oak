@@ -74,6 +74,14 @@ const DIAMOND_SIZE: f32 = 14.0;
 /// The returned element is interactive: chain `.on_click(...)` (or
 /// `cx.listener(...)`) to receive clicks, then emit a [`KeyingRequest`].
 pub fn keying_diamond(control: usize, state: KeyingState) -> Stateful<Div> {
+	keying_diamond_with_id(
+		ElementId::named_usize("gpui-widgets-keying", control),
+		state,
+	)
+}
+
+/// Build a keying diamond element with a caller-supplied [`ElementId`].
+pub fn keying_diamond_with_id(id: impl Into<ElementId>, state: KeyingState) -> Stateful<Div> {
 	div()
 		.size(px(20.0))
 		.flex()
@@ -89,7 +97,7 @@ pub fn keying_diamond(control: usize, state: KeyingState) -> Stateful<Div> {
 			move |_bounds, _window, _cx| (),
 			move |bounds, (), window, cx| paint_diamond(bounds, state, window, cx),
 		))
-		.id(ElementId::named_usize("gpui-widgets-keying", control))
+		.id(id)
 }
 
 /// Convenience constructor for the [`KeyingRequest`] a diamond click should

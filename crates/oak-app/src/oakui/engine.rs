@@ -181,6 +181,47 @@ pub struct EffectEntry {
 	pub group: Option<String>,
 }
 
+/// Interpolation mode between two ordinary parameter keyframes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EffectKeyframeInterpolation {
+	/// Constant hold until the next keyframe.
+	Hold,
+	/// Linear interpolation to the next keyframe.
+	Linear,
+	/// Cubic Bezier interpolation using relative control handles.
+	Bezier,
+}
+
+/// A single keyframe on an ordinary effect parameter track.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectKeyframe {
+	/// Sequence frame corresponding to `(time_num, time_den)`.
+	pub frame: Frame,
+	/// Exact rational numerator in seconds.
+	pub time_num: i64,
+	/// Exact rational denominator in seconds.
+	pub time_den: i64,
+	/// Keyframe value at this timestamp.
+	pub value: EffectValue,
+	/// Interpolation to the following keyframe.
+	pub interpolation: EffectKeyframeInterpolation,
+	/// Incoming relative Bezier handle `(dx_seconds, dy_value)`.
+	pub bezier_in: (f64, f64),
+	/// Outgoing relative Bezier handle `(dx_seconds, dy_value)`.
+	pub bezier_out: (f64, f64),
+}
+
+impl EffectKeyframe {
+	/// Keyframe timestamp in seconds.
+	pub fn time_seconds(&self) -> f64 {
+		if self.time_den == 0 {
+			0.0
+		} else {
+			self.time_num as f64 / self.time_den as f64
+		}
+	}
+}
+
 /// A snapshot of one effect parameter (a node input) for the inspector's
 /// parameter view. For OFX plugin nodes each entry maps 1:1 to an OFX
 /// parameter (input id = param name, display name = param label).
@@ -199,6 +240,72 @@ pub struct EffectParam {
 	/// The input properties (`combo_option` / `combo_value` / `ui_group` /
 	/// `ui_page` / `min` / `max` / ...).
 	pub properties: Vec<(String, EffectValue)>,
+	/// Ordinary keyframe track for scalar element `-1`, sorted by time.
+	pub keyframes: Vec<EffectKeyframe>,
+}
+
+impl EffectParam {
+	/// Whether this ordinary parameter supports timeline keyframes.
+	///
+	/// Static (`NOT_KEYFRAMABLE`), array, boolean, choice, text, push-button,
+	/// parametric-curve, and opaque/binary parameters return `false`.
+	pub fn is_keyframable(&self) -> bool {
+		self.flags & input_flags::NOT_KEYFRAMABLE == 0
+			&& self.flags & input_flags::ARRAY == 0
+			&& matches!(
+				self.value_type,
+				EffectValueType::Int
+					| EffectValueType::Float
+					| EffectValueType::Vec2
+					| EffectValueType::Vec3
+					| EffectValueType::Vec4
+					| EffectValueType::Color
+			)
+	}
+
+	/// Whether this parameter supports the inline scalar animation-curve drawer.
+	pub fn is_scalar_curve_keyframable(&self) -> bool {
+		self.is_keyframable()
+			&& matches!(
+				self.value_type,
+				EffectValueType::Int | EffectValueType::Float
+			)
+	}
+
+	/// Returns the keyframe at `frame`, if one exists.
+	pub fn keyframe_at_frame(&self, frame: Frame) -> Option<&EffectKeyframe> {
+		self.keyframes.iter().find(|k| k.frame == frame)
+	}
+
+	/// Returns the closest keyframe strictly before `frame`.
+	pub fn prev_keyframe_frame(&self, frame: Frame) -> Option<Frame> {
+		self.keyframes
+			.iter()
+			.filter(|k| k.frame < frame)
+			.map(|k| k.frame)
+			.max()
+	}
+
+	/// Returns the closest keyframe strictly after `frame`.
+	pub fn next_keyframe_frame(&self, frame: Frame) -> Option<Frame> {
+		self.keyframes
+			.iter()
+			.filter(|k| k.frame > frame)
+			.map(|k| k.frame)
+			.min()
+	}
+
+	/// Computes the keying diamond state for `frame`.
+	pub fn keying_state_at(&self, frame: Frame) -> crate::widgets::keyable::KeyingState {
+		use crate::widgets::keyable::KeyingState;
+		if self.keyframes.is_empty() {
+			KeyingState::NoKey
+		} else if self.keyframe_at_frame(frame).is_some() {
+			KeyingState::AtCurrentFrame
+		} else {
+			KeyingState::HasKey
+		}
+	}
 }
 
 /// UI-independent value types exposed by the app engine contract.
@@ -541,6 +648,22 @@ pub trait AppEngine:
 		None
 	}
 
+	/// Evaluates the parameter controls of `effect` at timeline `frame`.
+	///
+	/// Animated parameters reflect their interpolated value at `frame` and
+	/// carry their keyframe tracks. Default delegates to [`Self::effect_params`].
+	fn effect_params_at(&self, effect: EffectId, _frame: Frame) -> Option<Vec<EffectParam>> {
+		self.effect_params(effect)
+	}
+
+	/// Frame duration `(num, den)` in seconds for the active sequence.
+	///
+	/// Used to map timeline frames to seconds and scale curve-editor Bezier
+	/// handles cleanly. Defaults to 25 fps (`(1, 25)`).
+	fn sequence_time_base(&self) -> (i64, i64) {
+		(1, 25)
+	}
+
 	/// Sets an effect parameter (a node input) undoably. Returns a
 	/// user-facing error on failure. Default: unsupported.
 	///
@@ -557,6 +680,47 @@ pub trait AppEngine:
 		_cx: &mut Context<Self>,
 	) -> Result<(), String> {
 		Err("effect params not supported".into())
+	}
+
+	/// Inserts or updates a keyframe on `input_id` at `frame` (undoable).
+	/// Default: unsupported.
+	#[allow(clippy::too_many_arguments)]
+	fn upsert_effect_keyframe(
+		&mut self,
+		_effect: EffectId,
+		_input_id: &str,
+		_frame: Frame,
+		_value: EffectValue,
+		_interpolation: EffectKeyframeInterpolation,
+		_bezier_in: (f64, f64),
+		_bezier_out: (f64, f64),
+		_cx: &mut Context<Self>,
+	) -> Result<(), String> {
+		Err("effect keyframes not supported".into())
+	}
+
+	/// Deletes the keyframe on `input_id` at `frame` (undoable).
+	/// Default: unsupported.
+	fn remove_effect_keyframe(
+		&mut self,
+		_effect: EffectId,
+		_input_id: &str,
+		_frame: Frame,
+		_cx: &mut Context<Self>,
+	) -> Result<(), String> {
+		Err("effect keyframes not supported".into())
+	}
+
+	/// Replaces the keyframe track on `input_id` as a single undoable action.
+	/// Default: unsupported.
+	fn replace_effect_keyframes(
+		&mut self,
+		_effect: EffectId,
+		_input_id: &str,
+		_keyframes: Vec<EffectKeyframe>,
+		_cx: &mut Context<Self>,
+	) -> Result<(), String> {
+		Err("effect keyframes not supported".into())
 	}
 
 	/// Triggers a push-button parameter of `effect` (the OFX push-button

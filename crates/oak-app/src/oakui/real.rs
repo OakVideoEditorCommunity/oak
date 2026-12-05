@@ -1573,6 +1573,23 @@ impl RealEngine {
 		graphops::sequence_time_base(project, self.sequence?)
 	}
 
+	/// The active sequence's frame duration `(num, den)` in seconds, falling
+	/// back to the engine frame rate when no sequence is open.
+	fn effective_time_base(&self) -> (i64, i64) {
+		self.time_base().unwrap_or_else(|| {
+			let rate = self.frame_rate();
+			let num = i64::from(rate.den.max(1));
+			let den = i64::from(rate.num.max(1));
+			(num, den)
+		})
+	}
+
+	/// Converts a sequence frame index into an SDK rational time in seconds.
+	fn frame_to_sdk_time(&self, frame: Frame) -> quercus_engine_rs::types::Rational {
+		let r = graphops::ts_to_rational(frame.0, self.effective_time_base());
+		rational_to_sdk(r)
+	}
+
 	/// The selected footage's duration in frames at the current rate
 	/// (0 when nothing is selected or the footage was not probed).
 	fn source_length(&self) -> Frame {
@@ -4160,13 +4177,61 @@ impl AppEngine for RealEngine {
 		result
 	}
 
+	fn sequence_time_base(&self) -> (i64, i64) {
+		self.effective_time_base()
+	}
+
 	fn effect_params(&self, effect: EffectId) -> Option<Vec<crate::oakui::engine::EffectParam>> {
 		let session = self.editor_session()?;
 		let node = graphops::id_of(effect.0)?;
 		let node = quercus_engine_rs::node::NodeId::from_raw(node.raw());
 		let snapshot = session.parameters(node)?;
-		let type_id = session.project().node_type_id(node).unwrap_or_default();
-		Some(super::effectchain::params_from_sdk(&snapshot, &type_id))
+		let project = session.project();
+		let type_id = project.node_type_id(node).unwrap_or_default();
+		let tb = self.effective_time_base();
+		let time = self
+			.project_ref()
+			.zip(self.sequence)
+			.map(|(p, seq)| {
+				let playhead = graphops::sequence_playhead(p, seq);
+				if playhead.den > 0 {
+					rational_to_sdk(playhead)
+				} else {
+					quercus_engine_rs::types::Rational::new(0, 1)
+				}
+			})
+			.unwrap_or_else(|| quercus_engine_rs::types::Rational::new(0, 1));
+		Some(super::effectchain::params_from_sdk_at(
+			&snapshot,
+			&type_id,
+			Some(&project),
+			node,
+			Some(time),
+			tb,
+		))
+	}
+
+	fn effect_params_at(
+		&self,
+		effect: EffectId,
+		frame: Frame,
+	) -> Option<Vec<crate::oakui::engine::EffectParam>> {
+		let session = self.editor_session()?;
+		let node = graphops::id_of(effect.0)?;
+		let node = quercus_engine_rs::node::NodeId::from_raw(node.raw());
+		let snapshot = session.parameters(node)?;
+		let project = session.project();
+		let type_id = project.node_type_id(node).unwrap_or_default();
+		let tb = self.effective_time_base();
+		let time = self.frame_to_sdk_time(frame);
+		Some(super::effectchain::params_from_sdk_at(
+			&snapshot,
+			&type_id,
+			Some(&project),
+			node,
+			Some(time),
+			tb,
+		))
 	}
 
 	fn set_effect_param(
@@ -4183,8 +4248,98 @@ impl AppEngine for RealEngine {
 			return Err("effect node not found".into());
 		};
 		let node = quercus_engine_rs::node::NodeId::from_raw(node.raw());
-		let result = super::effectchain::set_sdk_input_value(&session, node, input_id, value);
+		let frame = self.clock_frame(Monitor::Program, cx);
+		let tb = self.effective_time_base();
+		let time = self.frame_to_sdk_time(frame);
+		let result = super::effectchain::set_sdk_input_value_at_time(
+			&session, node, input_id, time, frame, tb, value,
+		);
 		self.apply_edit(result.clone(), "set parameter", cx);
+		result
+	}
+
+	fn upsert_effect_keyframe(
+		&mut self,
+		effect: EffectId,
+		input_id: &str,
+		frame: Frame,
+		value: super::engine::EffectValue,
+		interpolation: super::engine::EffectKeyframeInterpolation,
+		bezier_in: (f64, f64),
+		bezier_out: (f64, f64),
+		cx: &mut Context<Self>,
+	) -> Result<(), String> {
+		let Some(session) = self.editor_session() else {
+			return Err("no project open".into());
+		};
+		let Some(node) = graphops::id_of(effect.0) else {
+			return Err("effect node not found".into());
+		};
+		let node = quercus_engine_rs::node::NodeId::from_raw(node.raw());
+		let tb = self.effective_time_base();
+		let time = self.frame_to_sdk_time(frame);
+		let result = super::effectchain::upsert_sdk_keyframe(
+			&session,
+			node,
+			input_id,
+			time,
+			frame,
+			tb,
+			value,
+			interpolation,
+			bezier_in,
+			bezier_out,
+		);
+		if result.is_ok() {
+			self.apply_edit(Ok(()), "upsert keyframe", cx);
+		}
+		result
+	}
+
+	fn remove_effect_keyframe(
+		&mut self,
+		effect: EffectId,
+		input_id: &str,
+		frame: Frame,
+		cx: &mut Context<Self>,
+	) -> Result<(), String> {
+		let Some(session) = self.editor_session() else {
+			return Err("no project open".into());
+		};
+		let Some(node) = graphops::id_of(effect.0) else {
+			return Err("effect node not found".into());
+		};
+		let node = quercus_engine_rs::node::NodeId::from_raw(node.raw());
+		let tb = self.effective_time_base();
+		let time = self.frame_to_sdk_time(frame);
+		let result =
+			super::effectchain::remove_sdk_keyframe(&session, node, input_id, time, frame, tb);
+		if result.is_ok() {
+			self.apply_edit(Ok(()), "remove keyframe", cx);
+		}
+		result
+	}
+
+	fn replace_effect_keyframes(
+		&mut self,
+		effect: EffectId,
+		input_id: &str,
+		keyframes: Vec<super::engine::EffectKeyframe>,
+		cx: &mut Context<Self>,
+	) -> Result<(), String> {
+		let Some(session) = self.editor_session() else {
+			return Err("no project open".into());
+		};
+		let Some(node) = graphops::id_of(effect.0) else {
+			return Err("effect node not found".into());
+		};
+		let node = quercus_engine_rs::node::NodeId::from_raw(node.raw());
+		let tb = self.effective_time_base();
+		let result =
+			super::effectchain::replace_sdk_keyframes(&session, node, input_id, &keyframes, tb);
+		if result.is_ok() {
+			self.apply_edit(Ok(()), "replace keyframes", cx);
+		}
 		result
 	}
 

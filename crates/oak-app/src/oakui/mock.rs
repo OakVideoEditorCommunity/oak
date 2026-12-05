@@ -514,6 +514,13 @@ pub struct MockEngine {
 	/// `Err`: the demo models an unsupported node; tests can flip it to cover
 	/// the success path).
 	effect_param_ok: bool,
+	/// Mutable static parameter overrides for mock effects when `effect_param_ok`
+	/// is enabled.
+	effect_param_values: HashMap<(EffectId, String), super::engine::EffectValue>,
+	/// Mutable keyframe tracks for mock effects when `effect_param_ok` is enabled.
+	effect_param_keyframes: HashMap<(EffectId, String), Vec<super::engine::EffectKeyframe>>,
+	/// Custom parameter definitions registered by tests for a sentinel `EffectId`.
+	custom_effect_params: HashMap<EffectId, Vec<super::engine::EffectParam>>,
 	/// Whether the program monitor is playing (mirrors the clock; kept here
 	/// because the audio-meter data source has no `App` to read the clock).
 	program_playing: bool,
@@ -663,6 +670,27 @@ impl MockEngine {
 	/// `Err`); tests use `true` to cover the accepted path.
 	pub fn set_effect_param_ok(&mut self, ok: bool) {
 		self.effect_param_ok = ok;
+	}
+
+	/// Registers a custom parameter list for `effect` in UI tests and seeds
+	/// any initial keyframe tracks attached to those parameters.
+	#[cfg(test)]
+	pub fn set_custom_effect_params(
+		&mut self,
+		effect: EffectId,
+		params: Vec<super::engine::EffectParam>,
+		cx: &mut Context<Self>,
+	) {
+		self.effect_param_values.retain(|(e, _), _| *e != effect);
+		self.effect_param_keyframes.retain(|(e, _), _| *e != effect);
+		for p in &params {
+			if !p.keyframes.is_empty() {
+				self.effect_param_keyframes
+					.insert((effect, p.input_id.clone()), p.keyframes.clone());
+			}
+		}
+		self.custom_effect_params.insert(effect, params);
+		cx.notify();
 	}
 
 	/// Build the demo project state used by the app shell and its UI tests.
@@ -955,6 +983,9 @@ impl MockEngine {
 			effect_param_attempts: Mutex::new(Vec::new()),
 			effect_push_attempts: Mutex::new(Vec::new()),
 			effect_param_ok: false,
+			effect_param_values: HashMap::new(),
+			effect_param_keyframes: HashMap::new(),
+			custom_effect_params: HashMap::new(),
 			program_playing: false,
 			selected_item: None,
 			meter_phase: 0,
@@ -1659,17 +1690,20 @@ impl AppEngine for MockEngine {
 	}
 
 	fn effect_params(&self, effect: EffectId) -> Option<Vec<crate::oakui::engine::EffectParam>> {
-		// A canned parameter list behind a sentinel id, mirroring the shape
-		// of the v3 text node's inputs (ids, value types, combo options and
-		// min bounds included) so the params view's tests can cover every
-		// control the text inspector builds. Three entries carry the HIDDEN
-		// flag: a real node's hidden inputs are dropped by the facade's
-		// `effect_params` before they get here, and the view must skip them
-		// on its own too (plugin and mock engines can hand them over).
-		// A canned three-way corrector parameter list behind id 901 (the
-		// shadows/midtones/highlights colour + amount shape), so the params
-		// view's wheel group has a fixture.
-		if effect.0 == 901 {
+		self.effect_params_at(effect, Frame(0))
+	}
+
+	fn effect_params_at(
+		&self,
+		effect: EffectId,
+		frame: Frame,
+	) -> Option<Vec<crate::oakui::engine::EffectParam>> {
+		let mut base = if let Some(custom) = self.custom_effect_params.get(&effect) {
+			Some(custom.clone())
+		} else if effect.0 == 901 {
+			// A canned three-way corrector parameter list behind id 901 (the
+			// shadows/midtones/highlights colour + amount shape), so the params
+			// view's wheel group has a fixture.
 			let color = NodeValue::Color([0.5, 0.5, 0.5, 1.0]);
 			let amount = NodeValue::Float(1.0);
 			let mk = |input_id: &str, display_name: &str, value: NodeValue| {
@@ -1683,165 +1717,188 @@ impl AppEngine for MockEngine {
 					value,
 					flags: 0,
 					properties: Vec::new(),
+					keyframes: Vec::new(),
 				}
 			};
-			return Some(vec![
+			Some(vec![
 				mk("shadows_color_in", "Shadows", color.clone()),
 				mk("midtones_color_in", "Midtones", color.clone()),
 				mk("highlights_color_in", "Highlights", color.clone()),
 				mk("shadows_amount_in", "Shadows Amount", amount.clone()),
 				mk("midtones_amount_in", "Midtones Amount", amount.clone()),
 				mk("highlights_amount_in", "Highlights Amount", amount.clone()),
-			]);
-		}
-		(effect.0 == 900).then(|| {
-			fn param(
-				input_id: &str,
-				display_name: &str,
-				value_type: ValueType,
-				value: NodeValue,
-				flags: u32,
-				properties: Vec<(&str, NodeValue)>,
-			) -> crate::oakui::engine::EffectParam {
-				crate::oakui::engine::EffectParam {
-					input_id: input_id.to_string(),
-					display_name: display_name.to_string(),
-					value_type,
-					value,
-					flags,
-					properties: properties
-						.into_iter()
-						.map(|(k, v)| (k.to_string(), v))
-						.collect(),
+			])
+		} else {
+			(effect.0 == 900).then(|| {
+				fn param(
+					input_id: &str,
+					display_name: &str,
+					value_type: ValueType,
+					value: NodeValue,
+					flags: u32,
+					properties: Vec<(&str, NodeValue)>,
+				) -> crate::oakui::engine::EffectParam {
+					crate::oakui::engine::EffectParam {
+						input_id: input_id.to_string(),
+						display_name: display_name.to_string(),
+						value_type,
+						value,
+						flags,
+						properties: properties
+							.into_iter()
+							.map(|(k, v)| (k.to_string(), v))
+							.collect(),
+						keyframes: Vec::new(),
+					}
+				}
+
+				vec![
+					param(
+						"pos_in",
+						"Position",
+						ValueType::Vec2,
+						NodeValue::Vec2([0.0, 0.0]),
+						0,
+						Vec::new(),
+					),
+					param(
+						"size_in",
+						"Size",
+						ValueType::Vec2,
+						NodeValue::Vec2([400.0, 300.0]),
+						0,
+						vec![("min", NodeValue::Vec2([0.0, 0.0]))],
+					),
+					param(
+						"plain_text_in",
+						"Text",
+						ValueType::Text,
+						NodeValue::Text("文本\nsecond line".to_string()),
+						0,
+						vec![("multiline", NodeValue::Boolean(true))],
+					),
+					param(
+						"text_in",
+						"Legacy text",
+						ValueType::Text,
+						NodeValue::Text("<p>engine text</p>".to_string()),
+						HIDDEN,
+						vec![("vieweronly", NodeValue::Boolean(true))],
+					),
+					param(
+						"font_family_in",
+						"Font family",
+						ValueType::StrCombo,
+						NodeValue::StrCombo(String::new()),
+						0,
+						vec![
+							("combo_option", NodeValue::Text("Sans".to_string())),
+							("combo_option", NodeValue::Text("Serif".to_string())),
+						],
+					),
+					param(
+						"font_size_in",
+						"Font size",
+						ValueType::Float,
+						NodeValue::Float(72.0),
+						0,
+						vec![("min", NodeValue::Float(1.0))],
+					),
+					param(
+						"outline_enabled_in",
+						"Outline",
+						ValueType::Boolean,
+						NodeValue::Boolean(false),
+						0,
+						Vec::new(),
+					),
+					param(
+						"outline_color_in",
+						"Outline color",
+						ValueType::Color,
+						NodeValue::Color([0.0, 0.0, 0.0, 1.0]),
+						0,
+						Vec::new(),
+					),
+					param(
+						"outline_width_in",
+						"Outline width",
+						ValueType::Float,
+						NodeValue::Float(2.0),
+						0,
+						vec![("min", NodeValue::Float(0.0))],
+					),
+					param(
+						"glow_enabled_in",
+						"Glow",
+						ValueType::Boolean,
+						NodeValue::Boolean(false),
+						0,
+						Vec::new(),
+					),
+					param(
+						"glow_color_in",
+						"Glow color",
+						ValueType::Color,
+						NodeValue::Color([1.0, 1.0, 0.0, 1.0]),
+						0,
+						Vec::new(),
+					),
+					param(
+						"glow_radius_in",
+						"Glow radius",
+						ValueType::Float,
+						NodeValue::Float(8.0),
+						0,
+						vec![("min", NodeValue::Float(0.0))],
+					),
+					param(
+						"valign_in",
+						"Vertical align",
+						ValueType::Combo,
+						NodeValue::Combo(0),
+						HIDDEN,
+						Vec::new(),
+					),
+					param(
+						"use_args_in",
+						"Use args",
+						ValueType::Boolean,
+						NodeValue::Boolean(true),
+						HIDDEN,
+						Vec::new(),
+					),
+					param(
+						"args_in",
+						"Args",
+						ValueType::Text,
+						NodeValue::Text(String::new()),
+						ARRAY,
+						vec![("arraystart", NodeValue::Int(1))],
+					),
+				]
+			})
+		};
+		if let Some(params) = &mut base {
+			for p in params.iter_mut() {
+				if let Some(keys) = self
+					.effect_param_keyframes
+					.get(&(effect, p.input_id.clone()))
+				{
+					p.keyframes = keys.clone();
+				}
+				if !p.keyframes.is_empty() {
+					if let Some(eval) = evaluate_mock_keyframes(&p.keyframes, frame) {
+						p.value = eval;
+					}
+				} else if let Some(override_val) =
+					self.effect_param_values.get(&(effect, p.input_id.clone()))
+				{
+					p.value = override_val.clone();
 				}
 			}
-
-			vec![
-				param(
-					"pos_in",
-					"Position",
-					ValueType::Vec2,
-					NodeValue::Vec2([0.0, 0.0]),
-					0,
-					Vec::new(),
-				),
-				param(
-					"size_in",
-					"Size",
-					ValueType::Vec2,
-					NodeValue::Vec2([400.0, 300.0]),
-					0,
-					vec![("min", NodeValue::Vec2([0.0, 0.0]))],
-				),
-				param(
-					"plain_text_in",
-					"Text",
-					ValueType::Text,
-					NodeValue::Text("文本\nsecond line".to_string()),
-					0,
-					vec![("multiline", NodeValue::Boolean(true))],
-				),
-				param(
-					"text_in",
-					"Legacy text",
-					ValueType::Text,
-					NodeValue::Text("<p>engine text</p>".to_string()),
-					HIDDEN,
-					vec![("vieweronly", NodeValue::Boolean(true))],
-				),
-				param(
-					"font_family_in",
-					"Font family",
-					ValueType::StrCombo,
-					NodeValue::StrCombo(String::new()),
-					0,
-					vec![
-						("combo_option", NodeValue::Text("Sans".to_string())),
-						("combo_option", NodeValue::Text("Serif".to_string())),
-					],
-				),
-				param(
-					"font_size_in",
-					"Font size",
-					ValueType::Float,
-					NodeValue::Float(72.0),
-					0,
-					vec![("min", NodeValue::Float(1.0))],
-				),
-				param(
-					"outline_enabled_in",
-					"Outline",
-					ValueType::Boolean,
-					NodeValue::Boolean(false),
-					0,
-					Vec::new(),
-				),
-				param(
-					"outline_color_in",
-					"Outline color",
-					ValueType::Color,
-					NodeValue::Color([0.0, 0.0, 0.0, 1.0]),
-					0,
-					Vec::new(),
-				),
-				param(
-					"outline_width_in",
-					"Outline width",
-					ValueType::Float,
-					NodeValue::Float(2.0),
-					0,
-					vec![("min", NodeValue::Float(0.0))],
-				),
-				param(
-					"glow_enabled_in",
-					"Glow",
-					ValueType::Boolean,
-					NodeValue::Boolean(false),
-					0,
-					Vec::new(),
-				),
-				param(
-					"glow_color_in",
-					"Glow color",
-					ValueType::Color,
-					NodeValue::Color([1.0, 1.0, 0.0, 1.0]),
-					0,
-					Vec::new(),
-				),
-				param(
-					"glow_radius_in",
-					"Glow radius",
-					ValueType::Float,
-					NodeValue::Float(8.0),
-					0,
-					vec![("min", NodeValue::Float(0.0))],
-				),
-				param(
-					"valign_in",
-					"Vertical align",
-					ValueType::Combo,
-					NodeValue::Combo(0),
-					HIDDEN,
-					Vec::new(),
-				),
-				param(
-					"use_args_in",
-					"Use args",
-					ValueType::Boolean,
-					NodeValue::Boolean(true),
-					HIDDEN,
-					Vec::new(),
-				),
-				param(
-					"args_in",
-					"Args",
-					ValueType::Text,
-					NodeValue::Text(String::new()),
-					ARRAY,
-					vec![("arraystart", NodeValue::Int(1))],
-				),
-			]
-		})
+		}
+		base
 	}
 
 	fn set_effect_param(
@@ -1856,11 +1913,127 @@ impl AppEngine for MockEngine {
 			.unwrap_or_else(|e| e.into_inner())
 			.push((effect, input_id.to_string(), format!("{value:?}")));
 		if self.effect_param_ok {
+			let frame = self.clock_frame(Monitor::Program, cx);
+			let key = (effect, input_id.to_string());
+			let has_keys = self
+				.effect_param_keyframes
+				.get(&key)
+				.is_some_and(|k| !k.is_empty());
+			if has_keys {
+				let track = self.effect_param_keyframes.entry(key).or_default();
+				if let Some(existing) = track.iter_mut().find(|k| k.frame == frame) {
+					existing.value = value;
+				} else {
+					let interp = track
+						.iter()
+						.rfind(|k| k.frame <= frame)
+						.map(|k| k.interpolation)
+						.unwrap_or(super::engine::EffectKeyframeInterpolation::Linear);
+					let kf = make_mock_keyframe(frame, value, interp, (0.0, 0.0), (0.0, 0.0));
+					let pos = track.partition_point(|k| k.frame < frame);
+					track.insert(pos, kf);
+				}
+			} else {
+				self.effect_param_values.insert(key, value);
+			}
 			cx.notify();
 			Ok(())
 		} else {
 			Err("the demo engine does not apply effect parameters".into())
 		}
+	}
+
+	fn upsert_effect_keyframe(
+		&mut self,
+		effect: EffectId,
+		input_id: &str,
+		frame: Frame,
+		value: NodeValue,
+		interpolation: super::engine::EffectKeyframeInterpolation,
+		bezier_in: (f64, f64),
+		bezier_out: (f64, f64),
+		cx: &mut Context<Self>,
+	) -> Result<(), String> {
+		if !self.effect_param_ok {
+			return Err("the demo engine does not apply effect keyframes".into());
+		}
+		let Some(params) = self.effect_params_at(effect, frame) else {
+			return Err("effect node not found".into());
+		};
+		let Some(param) = params.iter().find(|p| p.input_id == input_id) else {
+			return Err(format!("unknown input \"{input_id}\""));
+		};
+		if !param.is_keyframable() {
+			return Err(format!("parameter \"{input_id}\" is not keyframable"));
+		}
+		let track = self
+			.effect_param_keyframes
+			.entry((effect, input_id.to_string()))
+			.or_default();
+		let kf = make_mock_keyframe(frame, value, interpolation, bezier_in, bezier_out);
+		match track.binary_search_by_key(&frame, |k| k.frame) {
+			Ok(i) => track[i] = kf,
+			Err(i) => track.insert(i, kf),
+		}
+		cx.notify();
+		Ok(())
+	}
+
+	fn remove_effect_keyframe(
+		&mut self,
+		effect: EffectId,
+		input_id: &str,
+		frame: Frame,
+		cx: &mut Context<Self>,
+	) -> Result<(), String> {
+		if !self.effect_param_ok {
+			return Err("the demo engine does not apply effect keyframes".into());
+		}
+		let Some(params) = self.effect_params_at(effect, frame) else {
+			return Err("effect node not found".into());
+		};
+		let Some(param) = params.iter().find(|p| p.input_id == input_id) else {
+			return Err(format!("unknown input \"{input_id}\""));
+		};
+		if !param.is_keyframable() {
+			return Err(format!("parameter \"{input_id}\" is not keyframable"));
+		}
+		let track = self
+			.effect_param_keyframes
+			.entry((effect, input_id.to_string()))
+			.or_default();
+		let Some(pos) = track.iter().position(|k| k.frame == frame) else {
+			return Err("keyframe not found".into());
+		};
+		track.remove(pos);
+		cx.notify();
+		Ok(())
+	}
+
+	fn replace_effect_keyframes(
+		&mut self,
+		effect: EffectId,
+		input_id: &str,
+		mut keyframes: Vec<super::engine::EffectKeyframe>,
+		cx: &mut Context<Self>,
+	) -> Result<(), String> {
+		if !self.effect_param_ok {
+			return Err("the demo engine does not apply effect keyframes".into());
+		}
+		let Some(params) = self.effect_params_at(effect, Frame(0)) else {
+			return Err("effect node not found".into());
+		};
+		let Some(param) = params.iter().find(|p| p.input_id == input_id) else {
+			return Err(format!("unknown input \"{input_id}\""));
+		};
+		if !param.is_keyframable() {
+			return Err(format!("parameter \"{input_id}\" is not keyframable"));
+		}
+		keyframes.sort_by_key(|k| k.frame);
+		self.effect_param_keyframes
+			.insert((effect, input_id.to_string()), keyframes);
+		cx.notify();
+		Ok(())
 	}
 
 	fn effect_push_button(
@@ -3652,6 +3825,100 @@ impl MockEngine {
 			.map(|(_, _, scope)| scope.clone())
 			.unwrap_or_default()
 	}
+}
+
+/// Builds a mock keyframe on the default 25 fps timebase.
+fn make_mock_keyframe(
+	frame: Frame,
+	value: super::engine::EffectValue,
+	interpolation: super::engine::EffectKeyframeInterpolation,
+	bezier_in: (f64, f64),
+	bezier_out: (f64, f64),
+) -> super::engine::EffectKeyframe {
+	super::engine::EffectKeyframe {
+		frame,
+		time_num: frame.0,
+		time_den: 25,
+		value,
+		interpolation,
+		bezier_in,
+		bezier_out,
+	}
+}
+
+/// Evaluates a sorted mock keyframe track at `frame`.
+fn evaluate_mock_keyframes(
+	keys: &[super::engine::EffectKeyframe],
+	frame: Frame,
+) -> Option<super::engine::EffectValue> {
+	use super::engine::{EffectKeyframeInterpolation as Interp, EffectValue as V};
+	if keys.is_empty() {
+		return None;
+	}
+	if frame <= keys[0].frame {
+		return Some(keys[0].value.clone());
+	}
+	let last = &keys[keys.len() - 1];
+	if frame >= last.frame {
+		return Some(last.value.clone());
+	}
+	let pos = keys.partition_point(|k| k.frame <= frame);
+	let before = &keys[pos - 1];
+	let after = &keys[pos];
+	if before.frame == frame {
+		return Some(before.value.clone());
+	}
+	if before.interpolation == Interp::Hold {
+		return Some(before.value.clone());
+	}
+	let span = (after.frame.0 - before.frame.0) as f64;
+	if span <= 0.0 {
+		return Some(before.value.clone());
+	}
+	let u = ((frame.0 - before.frame.0) as f64 / span).clamp(0.0, 1.0);
+	let lerp = |a: f64, b: f64| -> f64 {
+		match (before.interpolation, after.interpolation) {
+			(Interp::Bezier, Interp::Bezier) => {
+				let p1 = a + before.bezier_out.1;
+				let p2 = b + after.bezier_in.1;
+				let inv = 1.0 - u;
+				inv * inv * inv * a
+					+ 3.0 * inv * inv * u * p1
+					+ 3.0 * inv * u * u * p2
+					+ u * u * u * b
+			}
+			(Interp::Bezier, _) => {
+				let p1 = a + before.bezier_out.1;
+				let inv = 1.0 - u;
+				inv * inv * a + 2.0 * inv * u * p1 + u * u * b
+			}
+			(_, Interp::Bezier) => {
+				let p1 = b + after.bezier_in.1;
+				let inv = 1.0 - u;
+				inv * inv * a + 2.0 * inv * u * p1 + u * u * b
+			}
+			_ => a * (1.0 - u) + b * u,
+		}
+	};
+	Some(match (&before.value, &after.value) {
+		(V::Int(a), V::Int(b)) => V::Int(lerp(*a as f64, *b as f64).round() as i64),
+		(V::Float(a), V::Float(b)) => V::Float(lerp(*a, *b)),
+		(V::Vec2(a), V::Vec2(b)) => V::Vec2([lerp(a[0], b[0]), lerp(a[1], b[1])]),
+		(V::Vec3(a), V::Vec3(b)) => V::Vec3([lerp(a[0], b[0]), lerp(a[1], b[1]), lerp(a[2], b[2])]),
+		(V::Vec4(a), V::Vec4(b)) => V::Vec4([
+			lerp(a[0], b[0]),
+			lerp(a[1], b[1]),
+			lerp(a[2], b[2]),
+			lerp(a[3], b[3]),
+		]),
+		(V::Color(a), V::Color(b)) => V::Color([
+			lerp(a[0], b[0]),
+			lerp(a[1], b[1]),
+			lerp(a[2], b[2]),
+			lerp(a[3], b[3]),
+		]),
+		_ => before.value.clone(),
+	})
 }
 
 #[cfg(test)]

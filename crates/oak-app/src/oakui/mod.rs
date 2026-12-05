@@ -67,9 +67,9 @@ pub mod waveform;
 pub mod waveformsync;
 
 pub use engine::{
-	AppEngine, EffectEntry, EffectParam, EngineClock, EngineGateway, ExportEvent, ExportSession,
-	HistoryEntry, LibraryProject, Monitor, MulticamState, NodeLibraryEntry, Project, ScopeData,
-	Sequence, VideoFormat,
+	AppEngine, EffectEntry, EffectKeyframe, EffectKeyframeInterpolation, EffectParam, EngineClock,
+	EngineGateway, ExportEvent, ExportSession, HistoryEntry, LibraryProject, Monitor,
+	MulticamState, NodeLibraryEntry, Project, ScopeData, Sequence, VideoFormat,
 };
 pub use mock::{MockClock, MockEngine};
 pub use real::{RealClock, RealEngine};
