@@ -62,6 +62,7 @@ pub struct TrackHeader {
 	locked: bool,
 	muted: bool,
 	solo: bool,
+	solo_silenced: bool,
 	visible: bool,
 	/// Click handler for the toggle glyphs; `None` renders them inert.
 	on_toggle: Option<TrackToggleHandler>,
@@ -82,6 +83,7 @@ impl TrackHeader {
 			locked: false,
 			muted: false,
 			solo: false,
+			solo_silenced: false,
 			visible: true,
 			on_toggle: None,
 		}
@@ -104,6 +106,13 @@ impl TrackHeader {
 	/// [`TrackKind::Audio`]; ignored otherwise.
 	pub fn solo(mut self, solo: bool) -> Self {
 		self.solo = solo;
+		self
+	}
+
+	/// Builder: whether this audio track is silenced because another audio
+	/// track is soloed.
+	pub fn solo_silenced(mut self, solo_silenced: bool) -> Self {
+		self.solo_silenced = solo_silenced;
 		self
 	}
 
@@ -216,7 +225,11 @@ impl RenderOnce for TrackHeader {
 					.child(
 						div()
 							.text_sm()
-							.text_color(colors.text)
+							.text_color(if self.solo_silenced {
+								colors.disabled
+							} else {
+								colors.text
+							})
 							.child(self.name.clone()),
 					)
 					.child(div().flex_1())

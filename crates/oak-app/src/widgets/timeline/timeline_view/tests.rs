@@ -54,6 +54,7 @@ fn ghost_row(index: usize, height: f32) -> RowData {
 		locked: false,
 		muted: false,
 		solo: false,
+		solo_silenced: false,
 		visible: true,
 		clips: Vec::new(),
 	}
@@ -169,11 +170,7 @@ fn track_select_clips_picks_under_and_right() {
 	);
 }
 
-/// A minimal data source for the interaction tests: one video track, no
-/// clips.
-struct OneTrackSource;
-
-/// Root view hosting the timeline, recording every emitted event.
+/// A minimal data source for the interaction tests: one track, no clips.
 struct Host {
 	timeline: Entity<TimelineView<OneTrackSource>>,
 	events: Vec<TimelineEvent>,
@@ -205,17 +202,21 @@ impl ClipData for StubClip {
 	}
 }
 
-struct StubTrack;
+struct StubTrack(TrackKind);
 
 impl TrackData for StubTrack {
 	type Clip = StubClip;
 
 	fn kind(&self) -> TrackKind {
-		TrackKind::Video
+		self.0
 	}
 
 	fn name(&self) -> SharedString {
-		"V1".into()
+		match self.0 {
+			TrackKind::Video => "V1".into(),
+			TrackKind::Audio => "A1".into(),
+			TrackKind::Subtitle => "S1".into(),
+		}
 	}
 
 	fn height(&self) -> Pixels {
@@ -226,6 +227,8 @@ impl TrackData for StubTrack {
 		&[]
 	}
 }
+
+struct OneTrackSource(TrackKind);
 
 impl TimelineDataSource for OneTrackSource {
 	type Track = StubTrack;
@@ -243,7 +246,7 @@ impl TimelineDataSource for OneTrackSource {
 	}
 
 	fn track(&self, index: usize) -> Option<Self::Track> {
-		(index == 0).then_some(StubTrack)
+		(index == 0).then_some(StubTrack(self.0))
 	}
 }
 
@@ -258,7 +261,7 @@ fn seek_scrolls_only_when_the_playhead_leaves_the_viewport() {
 	let mut test_app = TestAppContext::single();
 	test_app.update(|cx| cx.init_colors());
 	let window = test_app.open_window(size(px(800.), px(200.)), |window, cx| {
-		let source = cx.new(|_cx| OneTrackSource);
+		let source = cx.new(|_cx| OneTrackSource(TrackKind::Video));
 		let timeline = cx.new(|cx| TimelineView::new(source, window, cx));
 		Host {
 			events: Vec::new(),
@@ -286,15 +289,14 @@ fn seek_scrolls_only_when_the_playhead_leaves_the_viewport() {
 	});
 }
 
-#[test]
-fn track_toggle_click_emits_request() {
+fn assert_toggle_click_emits(kind: TrackKind, selector: &'static str, expected: TrackHeaderEvent) {
 	use gpui_kit::{Modifiers, TestAppContext, VisualTestContext, size};
 	use std::ops::Deref;
 
 	let mut test_app = TestAppContext::single();
 	test_app.update(|cx| cx.init_colors());
 	let window = test_app.open_window(size(px(800.), px(200.)), |window, cx| {
-		let source = cx.new(|_cx| OneTrackSource);
+		let source = cx.new(|_cx| OneTrackSource(kind));
 		let timeline = cx.new(|cx| TimelineView::new(source, window, cx));
 		let host = Host {
 			events: Vec::new(),
@@ -317,8 +319,8 @@ fn track_toggle_click_emits_request() {
 	let cx = VisualTestContext::from_window(any_window, &test_app).into_mut();
 
 	let toggle = cx
-		.debug_bounds("track-toggle-0-L")
-		.expect("the lock glyph rendered");
+		.debug_bounds(selector)
+		.expect("the toggle glyph rendered");
 	cx.simulate_click(toggle.center(), Modifiers::none());
 	cx.run_until_parked();
 
@@ -326,14 +328,62 @@ fn track_toggle_click_emits_request() {
 	assert!(
 		events.contains(&TimelineEvent::TrackToggleRequested {
 			track: 0,
-			toggle: TrackHeaderEvent::ToggleLock,
+			toggle: expected,
 		}),
-		"the lock toggle click emitted its request, got {events:?}"
+		"the toggle click emitted {expected:?}, got {events:?}"
 	);
 	assert!(
 		!events
 			.iter()
 			.any(|e| matches!(e, TimelineEvent::TrackSelected { .. })),
 		"the toggle click must not bubble into a track selection"
+	);
+}
+
+#[test]
+fn track_toggle_click_emits_request() {
+	assert_toggle_click_emits(
+		TrackKind::Video,
+		"track-toggle-0-L",
+		TrackHeaderEvent::ToggleLock,
+	);
+}
+
+#[test]
+fn mark_solo_silenced_targets_only_unsoloed_audio_tracks() {
+	let mut rows = vec![
+		ghost_row(0, 48.0),
+		RowData {
+			kind: TrackKind::Audio,
+			name: "A1".into(),
+			solo: false,
+			..ghost_row(1, 48.0)
+		},
+		RowData {
+			kind: TrackKind::Audio,
+			name: "A2".into(),
+			solo: false,
+			..ghost_row(2, 48.0)
+		},
+	];
+	mark_solo_silenced(&mut rows);
+	assert!(!rows[0].solo_silenced && !rows[1].solo_silenced && !rows[2].solo_silenced);
+
+	rows[1].solo = true;
+	mark_solo_silenced(&mut rows);
+	assert!(!rows[0].solo_silenced, "video track stays unsilenced");
+	assert!(
+		!rows[1].solo_silenced,
+		"soloed audio track stays unsilenced"
+	);
+	assert!(rows[2].solo_silenced, "unsoloed audio track is silenced");
+}
+
+#[test]
+fn audio_solo_toggle_click_emits_request() {
+	assert_toggle_click_emits(
+		TrackKind::Audio,
+		"track-toggle-0-S",
+		TrackHeaderEvent::ToggleSolo,
 	);
 }

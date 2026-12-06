@@ -941,6 +941,17 @@ pub fn set_track_muted(p: &ProjectRef, track: NodeId, muted: bool) -> Result<(),
 	)
 }
 
+/// Set an audio track's solo flag (undoable "Set Track Solo").
+pub fn set_track_solo(p: &ProjectRef, track: NodeId, solo: bool) -> Result<(), String> {
+	execute(
+		p,
+		edit::EditCommand::SetTrackSolo {
+			track: sdk_node(track),
+			solo,
+		},
+	)
+}
+
 /// Set a track's locked flag (undoable "Set Track Locked"). Locked tracks
 /// reject clip edits (the app layer refuses trim/move/split/delete).
 pub fn set_track_locked(p: &ProjectRef, track: NodeId, locked: bool) -> Result<(), String> {
