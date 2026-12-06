@@ -297,7 +297,7 @@ fn interact_e2e_lifecycle_and_event_forwarding() {
 	let _marker_env = MarkerEnvGuard::set(&marker);
 
 	// (1) app-layer creation: `sync_active_interact` on the plugin
-	// instance handle creates the interact (new_interact → describe →
+	// instance handle creates the interact (resolves overlay entry → describe →
 	// create_instance).
 	let inst = quercus_engine_rs::ofx::Instance::create(INTERACT_PLUGIN_ID, None)
 		.expect("interact variant instance");
@@ -356,7 +356,7 @@ fn interact_e2e_lifecycle_and_event_forwarding() {
 	let _ = std::fs::remove_file(&marker);
 
 	// Lifecycle reached the plugin, in order.
-	let seq = ["new_interact", "describe", "create", "destroy"];
+	let seq = ["describe", "create", "destroy"];
 	let pos: Vec<usize> = seq
 		.iter()
 		.map(|s| lines.iter().position(|l| l == s))
@@ -364,7 +364,7 @@ fn interact_e2e_lifecycle_and_event_forwarding() {
 		.unwrap_or_else(|| panic!("lifecycle actions missing: {lines:?}"));
 	assert!(
 		pos.windows(2).all(|w| w[0] < w[1]),
-		"lifecycle order should be new_interact→describe→create→destroy"
+		"lifecycle order should be describe→create→destroy"
 	);
 
 	// The forwarded events with real arguments (C %g drops trailing

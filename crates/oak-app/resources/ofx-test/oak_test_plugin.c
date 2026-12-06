@@ -92,18 +92,12 @@ static const OfxImageEffectOpenGLRenderSuiteV1 *g_glSuite = NULL;
 static const OfxDrawSuiteV1 *g_drawSuite = NULL;
 static const OfxInteractSuiteV1 *g_interactSuite = NULL;
 
-/* 宿主扩展（任务契约；vendored ofxInteract.h 未收录的 action 名与属性
- * 名）。kOfxInteractPropViewportSize 取 OFX 1.3 的规范名
- * "OfxInteractPropViewport"（vendored 1.5 头已删）；BackgroundImage 与
- * NewInteract/Idle 是本宿主扩展。 */
-#ifndef kOfxActionNewInteract
-#define kOfxActionNewInteract "OfxActionNewInteract"
-#endif
+/* 宿主扩展（vendored ofxInteract.h 未收录的 action 名与属性名）。 */
 #ifndef kOfxInteractActionIdle
 #define kOfxInteractActionIdle "OfxInteractActionIdle"
 #endif
 #ifndef kOfxInteractPropViewportSize
-#define kOfxInteractPropViewportSize "OfxInteractPropViewport"
+#define kOfxInteractPropViewportSize "QuercusOfxInteractPropViewportSize"
 #endif
 #ifndef kOfxInteractPropBackgroundImage
 #define kOfxInteractPropBackgroundImage "OfxInteractPropBackgroundImage"
@@ -801,10 +795,6 @@ static OfxStatus mainEntryInteract(const char *action, const void *handle,
 {
     (void)handle;
     (void)outArgs;
-    if (strcmp(action, kOfxActionNewInteract) == 0) {
-        interact_record("new_interact\n");
-        return kOfxStatOK;
-    }
     if (strcmp(action, kOfxActionDescribe) == 0) {
         interact_record("describe\n");
         return kOfxStatOK;
