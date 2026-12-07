@@ -79,8 +79,8 @@ use quercus_engine_rs::state::Config;
 use quercus_engine_rs::types::{Rational, TimeRange};
 
 use super::engine::{
-	AppEngine, EngineGateway, ExportSession, LibraryProject, Monitor, MulticamState, Project,
-	ScopeData, Sequence, SequenceParameters, VideoFormat, WizardFootage, WizardSyncOffset,
+	AppEngine, AudioBusEdit, EngineGateway, ExportSession, LibraryProject, Monitor, MulticamState,
+	Project, ScopeData, Sequence, SequenceParameters, VideoFormat, WizardFootage, WizardSyncOffset,
 };
 use super::frames::{f32_rgba_to_bgra_image, synthetic_frame_samples};
 use super::graphops::{self, ProjectRef};
@@ -2282,6 +2282,19 @@ impl RealEngine {
 		self.clear_multicam_frames();
 	}
 
+	fn reset_program_audio(&mut self, frame: Frame) {
+		self.audio_playback = None;
+		let _ = quercus_engine_rs::audio::clear_buffered_output();
+		let _ = quercus_engine_rs::audio::reset_output_clock();
+		let (audio_tx, audio_rx) = mpsc::channel();
+		*self.audio_tx.lock().unwrap_or_else(|e| e.into_inner()) = audio_tx;
+		*self.audio_rx.lock().unwrap_or_else(|e| e.into_inner()) = audio_rx;
+		self.audio_prefetch
+			.lock()
+			.unwrap_or_else(|e| e.into_inner())
+			.reset(frame.0, 1);
+	}
+
 	/// The bin entry's proxy badge (角标): the footage's proxy lifecycle
 	/// mapped onto the widget's badge enum; folders and footage without
 	/// proxy state get none.
@@ -3007,10 +3020,7 @@ impl RealEngine {
 		self.sequence = None;
 		// The audio prefetch belongs to the dropped project's sequence time:
 		// invalidate it so the next playback restarts the submission cursor.
-		self.audio_prefetch
-			.lock()
-			.unwrap_or_else(|e| e.into_inner())
-			.reset(0, 1);
+		self.reset_program_audio(Frame::ZERO);
 		// The sequence an in-flight full-res job may still be rendering is
 		// gone (the job holds its own project `Arc`, so it stays valid, but
 		// its frame belongs to the dropped project): mark it stale.
@@ -3182,6 +3192,9 @@ impl RealEngine {
 		self.refresh_sequence_info();
 		self.rebuild_timeline();
 		self.invalidate_rendered_frames();
+		if self.program_playing {
+			self.reset_program_audio(self.program_clock.read(cx).transport.frame());
+		}
 		self.push_graph_snapshot();
 		cx.notify();
 	}
@@ -3523,14 +3536,7 @@ impl EngineGateway for RealEngine {
 			// dedup guard could suppress the re-push of the seek target).
 			// The audio master anchor is dropped too — the next play run
 			// re-anchors at its own first push.
-			self.audio_playback = None;
-			let _ = quercus_engine_rs::audio::clear_buffered_output();
-			let _ = quercus_engine_rs::audio::reset_output_clock();
-			let mut st = self
-				.audio_prefetch
-				.lock()
-				.unwrap_or_else(|e| e.into_inner());
-			st.reset(frame.0, 1);
+			self.reset_program_audio(frame);
 		}
 		self.mirror_program_playhead(cx);
 		self.update_ofx_viewer_time(cx);
@@ -5564,6 +5570,44 @@ impl AppEngine for RealEngine {
 		session.audio_bus_effects()
 	}
 
+	fn edit_audio_bus_effects(
+		&mut self,
+		edits: &[AudioBusEdit],
+		cx: &mut Context<Self>,
+	) -> Result<(), String> {
+		if edits.is_empty() {
+			return Ok(());
+		}
+		let session = self.editor_session().ok_or("no project open")?;
+		let guard = AudioUndoGuard::begin("Edit Master Bus Effects")?;
+		apply_bus_edits(&session, edits)?;
+		guard.commit()?;
+		self.apply_stack_change(cx);
+		Ok(())
+	}
+
+	fn commit_audio_properties(
+		&mut self,
+		clip_edits: Option<&super::engine::ClipAudioCommit>,
+		bus_edits: &[AudioBusEdit],
+		cx: &mut Context<Self>,
+	) -> Result<(), String> {
+		if clip_edits.is_none() && bus_edits.is_empty() {
+			return Ok(());
+		}
+		let session = self.editor_session().ok_or("no project open")?;
+		let guard = AudioUndoGuard::begin("Audio Properties")?;
+		if let Some(clip) = clip_edits {
+			apply_clip_audio_commit(&session, clip)?;
+		}
+		if !bus_edits.is_empty() {
+			apply_bus_edits(&session, bus_edits)?;
+		}
+		guard.commit()?;
+		self.apply_stack_change(cx);
+		Ok(())
+	}
+
 	fn set_audio_bus_limiter(
 		&mut self,
 		enabled: bool,
@@ -5571,34 +5615,25 @@ impl AppEngine for RealEngine {
 		release_ms: f64,
 		cx: &mut Context<Self>,
 	) -> Result<(), String> {
-		let Some(session) = self.editor_session() else {
-			return Err("no project open".into());
-		};
+		let session = self.editor_session().ok_or("no project open")?;
 		let limiter = "org.olivevideoeditor.Olive.limiter";
-		let mut indices: Vec<usize> = session
-			.audio_bus_effects()
+		let effects = session.audio_bus_effects();
+		let mut edits: Vec<_> = effects
 			.iter()
 			.enumerate()
+			.rev()
 			.filter(|(_, effect)| effect.type_id == limiter)
-			.map(|(index, _)| index)
+			.map(|(index, _)| AudioBusEdit::Remove(index))
 			.collect();
-		for index in indices.drain(..).rev() {
-			session.remove_audio_bus_effect(index);
-		}
 		if enabled {
-			if !session.add_audio_bus_effect(limiter, i32::MAX as usize) {
-				return Err("failed to add master limiter".into());
-			}
-			let index = session.audio_bus_effects().len().saturating_sub(1);
-			if !session.set_audio_bus_effect_param(index, "ceiling_db", ceiling_db)
-				|| !session.set_audio_bus_effect_param(index, "release_ms", release_ms)
-			{
-				return Err("failed to set master limiter parameters".into());
-			}
+			let index = effects.len() - edits.len();
+			edits.extend([
+				AudioBusEdit::Add(limiter),
+				AudioBusEdit::SetParam(index, "ceiling_db", ceiling_db),
+				AudioBusEdit::SetParam(index, "release_ms", release_ms),
+			]);
 		}
-		self.rebuild_timeline();
-		cx.notify();
-		Ok(())
+		self.edit_audio_bus_effects(&edits, cx)
 	}
 
 	fn set_subtitle_style(
@@ -7852,6 +7887,101 @@ pub fn library_list() -> Result<Vec<LibraryProject>, String> {
 	graphops::library_list()
 }
 
+struct AudioUndoGuard {
+	pending: bool,
+}
+
+impl AudioUndoGuard {
+	fn begin(name: &str) -> Result<Self, String> {
+		if !quercus_engine_rs::node::undo_group_begin(name) {
+			return Err("failed to start audio properties edit".into());
+		}
+		Ok(Self { pending: true })
+	}
+
+	fn commit(mut self) -> Result<(), String> {
+		self.pending = false;
+		quercus_engine_rs::node::undo_group_end()
+			.then_some(())
+			.ok_or_else(|| "failed to record audio properties edit".into())
+	}
+}
+
+impl Drop for AudioUndoGuard {
+	fn drop(&mut self) {
+		if self.pending && !quercus_engine_rs::node::undo_group_abort() {
+			eprintln!("[real engine] failed to roll back audio undo group");
+		}
+	}
+}
+
+fn apply_bus_edits(session: &EditorSession, edits: &[AudioBusEdit]) -> Result<(), String> {
+	for edit in edits {
+		let applied = match *edit {
+			AudioBusEdit::Add(type_id) => session.add_audio_bus_effect(type_id, i32::MAX as usize),
+			AudioBusEdit::Remove(index) => session.remove_audio_bus_effect(index),
+			AudioBusEdit::SetEnabled(index, enabled) => {
+				session.set_audio_bus_effect_enabled(index, enabled)
+			}
+			AudioBusEdit::SetParam(index, input, value) => {
+				session.set_audio_bus_effect_param(index, input, value)
+			}
+		};
+		if !applied {
+			return Err("failed to edit master bus effects".into());
+		}
+	}
+	Ok(())
+}
+
+fn apply_clip_audio_commit(
+	session: &EditorSession,
+	clip: &super::engine::ClipAudioCommit,
+) -> Result<(), String> {
+	let id = quercus_engine_rs::node::NodeId::from_raw(clip.clip);
+	if !session.set_clip_gain(id, clip.mix.0) {
+		return Err("failed to set clip gain".into());
+	}
+	if !session.set_clip_pan(id, clip.mix.1) {
+		return Err("failed to set clip pan".into());
+	}
+	if !session.set_clip_fade(
+		id,
+		quercus_engine_rs::types::Rational::new((clip.mix.2 * 1000.0) as i64, 1000),
+		quercus_engine_rs::types::Rational::new((clip.mix.3 * 1000.0) as i64, 1000),
+	) {
+		return Err("failed to set clip fade".into());
+	}
+	for (index, params) in &clip.updates {
+		for (input, value) in params {
+			if !session.set_clip_audio_effect_param(id, *index, input, *value) {
+				return Err("failed to set audio effect parameter".into());
+			}
+		}
+	}
+	for index in &clip.enable_indices {
+		if !session.set_clip_audio_effect_enabled(id, *index, true) {
+			return Err("failed to set audio effect enabled".into());
+		}
+	}
+	for index in clip.removals.iter().rev() {
+		if !session.remove_clip_audio_effect(id, *index) {
+			return Err("failed to remove audio effect".into());
+		}
+	}
+	for (offset, (type_id, params)) in clip.additions.iter().enumerate() {
+		if !session.add_clip_audio_effect(id, type_id, i32::MAX as usize) {
+			return Err("failed to add clip audio effect".into());
+		}
+		for (input, value) in params {
+			if !session.set_clip_audio_effect_param(id, clip.final_len + offset, input, *value) {
+				return Err("failed to set audio effect parameter".into());
+			}
+		}
+	}
+	Ok(())
+}
+
 #[cfg(test)]
 mod session_smoke_tests {
 	use super::*;
@@ -7870,6 +8000,108 @@ mod session_smoke_tests {
 
 	fn test_media() -> std::path::PathBuf {
 		std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/demo.mp4")
+	}
+
+	#[gpui_kit::test]
+	async fn master_bus_edits_round_trip_as_one_undo_step(cx: &mut TestAppContext) {
+		struct UndoClearGuard;
+		impl Drop for UndoClearGuard {
+			fn drop(&mut self) {
+				quercus_engine_rs::node::undo_clear();
+			}
+		}
+
+		let _lock = crate::oakui::graphops::test_lock();
+		let _undo_guard = UndoClearGuard;
+		let engine = cx.update(|cx| {
+			gpui_kit::init(cx);
+			cx.init_colors();
+			cx.new(RealEngine::create)
+		});
+		cx.update(|cx| {
+			engine.update(cx, |engine, cx| {
+				engine.new_project(cx);
+				engine.set_audio_bus_limiter(true, -3.0, 75.0, cx).unwrap();
+				let before = engine.audio_bus_effects();
+				let history = engine.history_index();
+				let edits = [
+					AudioBusEdit::Add("org.olivevideoeditor.Olive.volume"),
+					AudioBusEdit::SetParam(1, "volume_in", 0.5),
+					AudioBusEdit::SetEnabled(0, false),
+				];
+				engine.edit_audio_bus_effects(&edits, cx).unwrap();
+				let after = engine.audio_bus_effects();
+				assert_eq!(after.len(), 2);
+				assert_eq!(after[0].type_id, "org.olivevideoeditor.Olive.limiter");
+				assert!(!after[0].enabled);
+				assert_eq!(after[0].params, before[0].params);
+				assert_eq!(after[1].type_id, "org.olivevideoeditor.Olive.volume");
+				assert!(after[1].enabled);
+				assert_eq!(after[1].params, vec![("volume_in".into(), 0.5)]);
+				assert_eq!(engine.history_index(), history + 1);
+				engine.undo(cx);
+				assert_eq!(engine.audio_bus_effects(), before);
+				engine.redo(cx);
+				assert_eq!(engine.audio_bus_effects(), after);
+
+				// A failing command mid-batch rolls back earlier writes and preserves redo state.
+				engine.undo(cx);
+				let history_at_before = engine.history_index();
+				let can_redo_at_before = engine.can_redo();
+				let failed = engine.edit_audio_bus_effects(
+					&[
+						AudioBusEdit::Add("org.olivevideoeditor.Olive.volume"),
+						AudioBusEdit::SetParam(1, "volume_in", f64::NAN),
+					],
+					cx,
+				);
+				assert!(failed.is_err());
+				assert_eq!(engine.audio_bus_effects(), before);
+				assert_eq!(engine.history_index(), history_at_before);
+				assert_eq!(engine.can_redo(), can_redo_at_before);
+
+				// Combined clip + bus commit rolls back clip writes if the bus step fails,
+				// and rejects upfront when an external undo group is already open.
+				engine
+					.drop_generator_clip(
+						"org.olivevideoeditor.Olive.solidgenerator",
+						0,
+						Frame::ZERO,
+						cx,
+					)
+					.unwrap();
+				let clip = engine.track(0).unwrap().clips()[0].id().0;
+				let initial_clip = engine.clip_audio(clip).unwrap();
+				let clip_commit = super::super::engine::ClipAudioCommit {
+					clip,
+					mix: (2.0, 0.0, 0.0, 0.0),
+					updates: Vec::new(),
+					enable_indices: Vec::new(),
+					removals: Vec::new(),
+					final_len: 0,
+					additions: Vec::new(),
+				};
+				let failed_combined = engine.commit_audio_properties(
+					Some(&clip_commit),
+					&[
+						AudioBusEdit::Add("org.olivevideoeditor.Olive.volume"),
+						AudioBusEdit::SetParam(1, "volume_in", f64::NAN),
+					],
+					cx,
+				);
+				assert!(failed_combined.is_err());
+				assert_eq!(engine.clip_audio(clip), Some(initial_clip.clone()));
+				assert_eq!(engine.audio_bus_effects(), before);
+
+				assert!(quercus_engine_rs::node::undo_group_begin("External Txn"));
+				let blocked = engine.commit_audio_properties(Some(&clip_commit), &[], cx);
+				assert!(blocked.is_err());
+				assert_eq!(engine.clip_audio(clip), Some(initial_clip));
+				assert!(quercus_engine_rs::node::undo_group_abort());
+
+				engine.close_project(cx);
+			});
+		});
 	}
 
 	#[test]

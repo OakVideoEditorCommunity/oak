@@ -2869,3 +2869,84 @@ async fn action_search_filters_navigates_and_executes(cx: &mut gpui_kit::TestApp
 
 	crate::i18n::set_language_code(&previous_language);
 }
+#[gpui_kit::test]
+async fn master_bus_controls_stage_chain_edits(cx: &mut gpui_kit::TestAppContext) {
+	use crate::oakui::engine::AudioBusEdit;
+	use quercus_engine_rs::editor::AudioBusEffect;
+
+	cx.update(|cx| {
+		gpui_kit::init(cx);
+		cx.init_colors();
+	});
+	let before = vec![
+		AudioBusEffect {
+			type_id: "org.olivevideoeditor.Olive.limiter".into(),
+			enabled: true,
+			params: vec![("ceiling_db".into(), -3.0), ("release_ms".into(), 75.0)],
+		},
+		AudioBusEffect {
+			type_id: "org.olivevideoeditor.Olive.volume".into(),
+			enabled: true,
+			params: vec![("volume_in".into(), 8.0)],
+		},
+	];
+	let window = cx.open_window(gpui_kit::size(px(640.0), px(800.0)), |window, cx| {
+		AudioPropertiesContent::new(&Default::default(), &before, window, cx)
+	});
+	let content = window.root(cx).unwrap();
+	let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+	let click = |visual: &mut gpui_kit::VisualTestContext, selector, checkbox: bool| {
+		visual.update(|window, cx| window.draw(cx).clear(cx));
+		let bounds = visual
+			.debug_bounds(selector)
+			.unwrap_or_else(|| panic!("Missing {selector}"));
+		let mut point = bounds.center();
+		if checkbox {
+			point.x = bounds.origin.x + px(8.0);
+		}
+		visual.simulate_click(point, gpui_kit::Modifiers::none());
+	};
+
+	// An untouched out-of-range stored gain (8.0 > 4.0) stays unchanged; typing 4 emits SetParam.
+	assert_eq!(
+		visual.read(|cx| content.read(cx).bus_effect_edits(cx)),
+		Vec::new()
+	);
+	click(&mut visual, "master-bus-param-1-volume_in", false);
+	visual.simulate_keystrokes("4");
+	assert_eq!(
+		visual.read(|cx| content.read(cx).bus_effect_edits(cx)),
+		vec![AudioBusEdit::SetParam(1, "volume_in", 4.0)]
+	);
+
+	click(&mut visual, "master-bus-enable-0", true);
+	click(&mut visual, "master-bus-remove-1", false);
+	click(&mut visual, "master-bus-add-pan", false);
+	click(&mut visual, "master-bus-param-1-panning_in", false);
+	visual.simulate_keystrokes("end");
+	for selector in [
+		"master-bus-add-volume",
+		"master-bus-add-eq",
+		"master-bus-add-compressor",
+		"master-bus-add-limiter",
+		"master-bus-add-gate",
+	] {
+		visual.update(|window, cx| window.draw(cx).clear(cx));
+		let add = visual.debug_bounds(selector).unwrap();
+		visual.simulate_click(add.center(), gpui_kit::Modifiers::none());
+	}
+	assert_eq!(
+		visual.read(|cx| content.read(cx).bus_effect_edits(cx)),
+		vec![
+			AudioBusEdit::Remove(1),
+			AudioBusEdit::SetEnabled(0, false),
+			AudioBusEdit::Add("org.olivevideoeditor.Olive.pan"),
+			AudioBusEdit::SetParam(1, "panning_in", 1.0),
+			AudioBusEdit::Add("org.olivevideoeditor.Olive.volume"),
+			AudioBusEdit::Add("org.olivevideoeditor.Olive.eq"),
+			AudioBusEdit::Add("org.olivevideoeditor.Olive.compressor"),
+			AudioBusEdit::Add("org.olivevideoeditor.Olive.limiter"),
+			AudioBusEdit::Add("org.olivevideoeditor.Olive.gate"),
+		]
+	);
+}

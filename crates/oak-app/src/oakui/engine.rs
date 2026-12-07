@@ -492,6 +492,38 @@ struct EyedropperMailbox {
 
 impl gpui_kit::Global for EyedropperMailbox {}
 
+/// One edit against the master-bus chain as it stands after preceding edits.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AudioBusEdit {
+	/// Append an enabled effect with the engine's default parameters.
+	Add(&'static str),
+	/// Remove the effect at this chain position.
+	Remove(usize),
+	/// Change whether the effect at this position participates in the mix.
+	SetEnabled(usize, bool),
+	/// Change one scalar input of the effect at this position.
+	SetParam(usize, &'static str, f64),
+}
+
+/// Staged per-clip edits from the Audio Properties dialog.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipAudioCommit {
+	/// Target clip id.
+	pub clip: u64,
+	/// `(gain, pan, fade_in_s, fade_out_s)`.
+	pub mix: (f64, f64, f64, f64),
+	/// `(index, params)` updates for existing effects.
+	pub updates: Vec<(usize, Vec<(String, f64)>)>,
+	/// Existing effect indices to re-enable.
+	pub enable_indices: Vec<usize>,
+	/// Existing effect indices to remove (ascending; applied in reverse).
+	pub removals: Vec<usize>,
+	/// Surviving effect count after removals.
+	pub final_len: usize,
+	/// `(type_id, params)` effects to append.
+	pub additions: Vec<(String, Vec<(String, f64)>)>,
+}
+
 /// The full app-facing engine surface: the gateway plus every widget
 /// data-source trait and the app-only operations (clocks, viewer frames,
 /// edits, undo/redo, file operations).
@@ -1207,6 +1239,61 @@ pub trait AppEngine:
 	/// Reads the current sequence's master-bus effect chain.
 	fn audio_bus_effects(&self) -> Vec<quercus_engine_rs::editor::AudioBusEffect> {
 		Vec::new()
+	}
+
+	/// Applies staged master-bus edits in order as one undoable change.
+	fn edit_audio_bus_effects(
+		&mut self,
+		_edits: &[AudioBusEdit],
+		_cx: &mut Context<Self>,
+	) -> Result<(), String> {
+		Err("audio bus is not supported".into())
+	}
+
+	/// Applies staged per-clip and master-bus edits from Audio Properties.
+	fn commit_audio_properties(
+		&mut self,
+		clip_edits: Option<&ClipAudioCommit>,
+		bus_edits: &[AudioBusEdit],
+		cx: &mut Context<Self>,
+	) -> Result<(), String> {
+		if let Some(clip) = clip_edits {
+			self.set_clip_audio_gain(&[clip.clip], clip.mix.0, cx)?;
+			self.set_clip_audio_pan(&[clip.clip], clip.mix.1, cx)?;
+			self.set_clip_audio_fade(
+				&[clip.clip],
+				((clip.mix.2 * 1000.0) as i64, 1000),
+				((clip.mix.3 * 1000.0) as i64, 1000),
+				cx,
+			)?;
+			for (index, params) in &clip.updates {
+				for (input, value) in params {
+					self.set_clip_audio_effect_param(clip.clip, *index, input, *value, cx)?;
+				}
+			}
+			for index in &clip.enable_indices {
+				self.set_clip_audio_effect_enabled(clip.clip, *index, true, cx)?;
+			}
+			for index in clip.removals.iter().rev() {
+				self.remove_clip_audio_effect(clip.clip, *index, cx)?;
+			}
+			for (offset, (type_id, params)) in clip.additions.iter().enumerate() {
+				self.add_clip_audio_effect(&[clip.clip], type_id, cx)?;
+				for (input, value) in params {
+					self.set_clip_audio_effect_param(
+						clip.clip,
+						clip.final_len + offset,
+						input,
+						*value,
+						cx,
+					)?;
+				}
+			}
+		}
+		if !bus_edits.is_empty() {
+			self.edit_audio_bus_effects(bus_edits, cx)?;
+		}
+		Ok(())
 	}
 
 	/// Replaces the master-bus limiter settings.

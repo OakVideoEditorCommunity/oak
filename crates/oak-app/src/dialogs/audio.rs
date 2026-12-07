@@ -1,7 +1,8 @@
 use super::*;
+use crate::oakui::engine::AudioBusEdit;
+use quercus_engine_rs::editor::AudioBusEffect;
 
-/// Audio properties editor: per-clip gain/pan/fades plus Volume/Pan effect
-/// parameters. The host applies through the SDK's undoable audio commands.
+/// Per-clip audio properties and the sequence's master-bus effect chain.
 pub struct AudioPropertiesContent {
 	gain: Entity<SpinBox>,
 	pan: Entity<SpinBox>,
@@ -34,13 +35,230 @@ pub struct AudioPropertiesContent {
 	duck_amount: Entity<SpinBox>,
 	duck_attack: Entity<SpinBox>,
 	duck_release: Entity<SpinBox>,
-	bus_limiter_enabled: Entity<CheckBox>,
-	bus_limiter_ceiling: Entity<SpinBox>,
-	bus_limiter_release: Entity<SpinBox>,
+	bus_effects: Vec<BusEffectRow>,
+	removed_bus_effects: Vec<usize>,
+	next_bus_control: usize,
 	loudness: Option<quercus_engine_rs::editor::LoudnessMeasurement>,
+	initial_mix: (f64, f64, f64, f64),
+	initial_clip_effects: Vec<(String, Vec<(String, f64)>)>,
 	initial_effects: Vec<quercus_engine_rs::editor::ClipAudioEffect>,
 	error: Option<String>,
 }
+
+type BusParam = (&'static str, &'static str, f64, f64, f64, f64);
+
+struct BusEffectSpec {
+	id: &'static str,
+	name: &'static str,
+	add_label: &'static str,
+	params: &'static [BusParam],
+}
+
+// Parameter entries are (input id, label, minimum, maximum, step, default).
+const BUS_EFFECTS: &[BusEffectSpec] = &[
+	BusEffectSpec {
+		id: "org.olivevideoeditor.Olive.volume",
+		name: "audio.props.volume",
+		add_label: "audio.props.volume_effect",
+		params: &[("volume_in", "audio.props.volume", 0.0, 4.0, 0.05, 1.0)],
+	},
+	BusEffectSpec {
+		id: "org.olivevideoeditor.Olive.pan",
+		name: "audio.props.pan",
+		add_label: "audio.props.pan_effect",
+		params: &[("panning_in", "audio.props.pan_value", -1.0, 1.0, 0.05, 0.0)],
+	},
+	BusEffectSpec {
+		id: "org.olivevideoeditor.Olive.eq",
+		name: "audio.props.eq",
+		add_label: "audio.props.eq_effect",
+		params: &[
+			("low_gain_db", "audio.props.eq_low", -24.0, 24.0, 1.0, 0.0),
+			("mid_gain_db", "audio.props.eq_mid", -24.0, 24.0, 1.0, 0.0),
+			("high_gain_db", "audio.props.eq_high", -24.0, 24.0, 1.0, 0.0),
+		],
+	},
+	BusEffectSpec {
+		id: "org.olivevideoeditor.Olive.compressor",
+		name: "audio.props.compressor",
+		add_label: "audio.props.comp_effect",
+		params: &[
+			(
+				"threshold_db",
+				"audio.props.comp_threshold",
+				-80.0,
+				0.0,
+				1.0,
+				-24.0,
+			),
+			("ratio", "audio.props.comp_ratio", 1.0, 40.0, 0.1, 4.0),
+			(
+				"attack_ms",
+				"audio.props.comp_attack",
+				0.1,
+				1000.0,
+				0.1,
+				10.0,
+			),
+			(
+				"release_ms",
+				"audio.props.comp_release",
+				1.0,
+				5000.0,
+				1.0,
+				100.0,
+			),
+			(
+				"makeup_db",
+				"audio.props.comp_makeup",
+				-24.0,
+				24.0,
+				1.0,
+				0.0,
+			),
+		],
+	},
+	BusEffectSpec {
+		id: "org.olivevideoeditor.Olive.limiter",
+		name: "audio.props.bus_limiter",
+		add_label: "audio.props.limiter_effect",
+		params: &[
+			(
+				"ceiling_db",
+				"audio.props.bus_limiter_ceiling",
+				-60.0,
+				0.0,
+				0.1,
+				-1.0,
+			),
+			(
+				"release_ms",
+				"audio.props.bus_limiter_release",
+				1.0,
+				5000.0,
+				1.0,
+				50.0,
+			),
+		],
+	},
+	BusEffectSpec {
+		id: "org.olivevideoeditor.Olive.gate",
+		name: "audio.props.gate",
+		add_label: "audio.props.gate_effect",
+		params: &[
+			(
+				"threshold_db",
+				"audio.props.gate_threshold",
+				-100.0,
+				0.0,
+				1.0,
+				-40.0,
+			),
+			(
+				"attack_ms",
+				"audio.props.gate_attack",
+				0.1,
+				1000.0,
+				0.1,
+				5.0,
+			),
+			(
+				"release_ms",
+				"audio.props.gate_release",
+				1.0,
+				5000.0,
+				1.0,
+				100.0,
+			),
+			("hold_ms", "audio.props.gate_hold", 0.0, 5000.0, 1.0, 20.0),
+		],
+	},
+];
+
+enum BusEffectSource {
+	Existing(usize),
+	Added(&'static str),
+}
+
+struct BusEffectRow {
+	control: usize,
+	source: BusEffectSource,
+	was_enabled: bool,
+	enabled: Entity<CheckBox>,
+	params: Vec<BusParamField>,
+}
+
+struct BusParamField {
+	input: &'static str,
+	label: &'static str,
+	initial: f64,
+	field: Entity<SpinBox>,
+}
+
+impl BusEffectRow {
+	fn new(
+		control: usize,
+		source: BusEffectSource,
+		spec: Option<&BusEffectSpec>,
+		initial: Option<&AudioBusEffect>,
+		window: &mut Window,
+		cx: &mut Context<AudioPropertiesContent>,
+	) -> Self {
+		let was_enabled = initial.is_none_or(|effect| effect.enabled);
+		let name: SharedString = match spec {
+			Some(spec) => i18n::tr(spec.name).into(),
+			None => initial
+				.map_or_else(String::new, |effect| effect.type_id.clone())
+				.into(),
+		};
+		let enabled = cx.new(|cx| {
+			let state = if was_enabled {
+				CheckState::Checked
+			} else {
+				CheckState::Unchecked
+			};
+			CheckBox::new(control, state, window, cx).with_label(name)
+		});
+		subscribe_checkbox(&enabled, cx);
+		let params = spec
+			.into_iter()
+			.flat_map(|spec| spec.params)
+			.enumerate()
+			.map(|(offset, &(input, label, min, max, step, default))| {
+				let value = initial
+					.and_then(|effect| effect.params.iter().find(|(id, _)| id == input))
+					.map(|(_, value)| *value)
+					.filter(|value| value.is_finite())
+					.unwrap_or(default);
+				let (eff_min, eff_max) = (min.min(value), max.max(value));
+				let field = cx.new(|cx| {
+					SpinBox::new(
+						control + offset + 1,
+						SliderModel::new(ValueKind::Float, eff_min, eff_max, step, value),
+						window,
+						cx,
+					)
+				});
+				BusParamField {
+					input,
+					label,
+					initial: value,
+					field,
+				}
+			})
+			.collect();
+		Self {
+			control,
+			source,
+			was_enabled,
+			enabled,
+			params,
+		}
+	}
+}
+
+const BUS_CONTROL_START: usize = 130;
+const BUS_CONTROL_STRIDE: usize = 8;
 
 impl AudioPropertiesContent {
 	/// Builds the audio properties editor seeded from `audio` and `bus`.
@@ -57,15 +275,11 @@ impl AudioPropertiesContent {
 	/// hold `20.0`, ducking threshold `-30.0`/amount `-12.0`/attack `50.0`/
 	/// release `300.0`).
 	///
-	/// `bus` is the master-bus effect chain; only its limiter entry is read
-	/// (ceiling `-1.0`, release `50.0` as fallbacks). `window` is needed for the
-	/// input widgets and `cx` for the new entities, and every checkbox is
-	/// subscribed with [`subscribe_checkbox`]. The incoming effect list is
-	/// cloned into [`Self::initial_effects`] so the host can diff it against the
-	/// edited state, and the loudness row and error start empty.
+	/// `bus` seeds the ordered master-bus controls with their stored enabled
+	/// states and parameters. All edits stay in the dialog until confirmation.
 	pub fn new(
 		audio: &quercus_engine_rs::editor::ClipAudioState,
-		bus: &[quercus_engine_rs::editor::AudioBusEffect],
+		bus: &[AudioBusEffect],
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) -> Self {
@@ -556,63 +770,22 @@ impl AudioPropertiesContent {
 				cx,
 			)
 		});
-		let bus_limiter = bus
+		let bus_effects = bus
 			.iter()
-			.find(|effect| effect.type_id == "org.olivevideoeditor.Olive.limiter");
-		let bus_param = |input: &str, default: f64| {
-			bus_limiter
-				.and_then(|effect| {
-					effect
-						.params
-						.iter()
-						.find(|(id, _)| id == input)
-						.map(|(_, v)| *v)
-				})
-				.unwrap_or(default)
-		};
-		let bus_limiter_enabled = cx.new(|cx| {
-			CheckBox::new(
-				130,
-				if bus_limiter.is_some() {
-					CheckState::Checked
-				} else {
-					CheckState::Unchecked
-				},
-				window,
-				cx,
-			)
-			.with_label(i18n::tr("audio.props.bus_limiter"))
-		});
-		subscribe_checkbox(&bus_limiter_enabled, cx);
-		let bus_limiter_ceiling = cx.new(|cx| {
-			SpinBox::new(
-				131,
-				SliderModel::new(
-					ValueKind::Float,
-					-24.0,
-					0.0,
-					0.1,
-					bus_param("ceiling_db", -1.0),
-				),
-				window,
-				cx,
-			)
-		});
-		let bus_limiter_release = cx.new(|cx| {
-			SpinBox::new(
-				132,
-				SliderModel::new(
-					ValueKind::Float,
-					1.0,
-					1000.0,
-					1.0,
-					bus_param("release_ms", 50.0),
-				),
-				window,
-				cx,
-			)
-		});
-		Self {
+			.enumerate()
+			.map(|(index, effect)| {
+				let spec = BUS_EFFECTS.iter().find(|spec| spec.id == effect.type_id);
+				BusEffectRow::new(
+					BUS_CONTROL_START + index * BUS_CONTROL_STRIDE,
+					BusEffectSource::Existing(index),
+					spec,
+					Some(effect),
+					window,
+					cx,
+				)
+			})
+			.collect();
+		let mut content = Self {
 			gain,
 			pan,
 			fade_in,
@@ -644,13 +817,18 @@ impl AudioPropertiesContent {
 			duck_amount,
 			duck_attack,
 			duck_release,
-			bus_limiter_enabled,
-			bus_limiter_ceiling,
-			bus_limiter_release,
+			bus_effects,
+			removed_bus_effects: Vec::new(),
+			next_bus_control: BUS_CONTROL_START + bus.len() * BUS_CONTROL_STRIDE,
 			loudness: None,
+			initial_mix: (0.0, 0.0, 0.0, 0.0),
+			initial_clip_effects: Vec::new(),
 			initial_effects: audio.effects.clone(),
 			error: None,
-		}
+		};
+		content.initial_mix = content.mix(cx);
+		content.initial_clip_effects = content.effects(cx);
+		content
 	}
 
 	/// Returns the per-clip mix controls as
@@ -663,11 +841,16 @@ impl AudioPropertiesContent {
 	/// the widgets.
 	pub fn mix(&self, cx: &App) -> (f64, f64, f64, f64) {
 		(
-			self.gain.read(cx).value().to_f64(),
-			self.pan.read(cx).value().to_f64(),
-			self.fade_in.read(cx).value().to_f64(),
-			self.fade_out.read(cx).value().to_f64(),
+			self.gain.read(cx).value_on_commit(cx).to_f64(),
+			self.pan.read(cx).value_on_commit(cx).to_f64(),
+			self.fade_in.read(cx).value_on_commit(cx).to_f64(),
+			self.fade_out.read(cx).value_on_commit(cx).to_f64(),
 		)
+	}
+
+	/// Whether any per-clip audio control changed since the dialog opened.
+	pub fn clip_changed(&self, cx: &App) -> bool {
+		self.mix(cx) != self.initial_mix || self.effects(cx) != self.initial_clip_effects
 	}
 
 	/// Collects the enabled clip audio effects for the commit.
@@ -691,7 +874,7 @@ impl AudioPropertiesContent {
 				"org.olivevideoeditor.Olive.volume".to_string(),
 				vec![(
 					"volume_in".to_string(),
-					self.volume.read(cx).value().to_f64(),
+					self.volume.read(cx).value_on_commit(cx).to_f64(),
 				)],
 			));
 		}
@@ -700,7 +883,7 @@ impl AudioPropertiesContent {
 				"org.olivevideoeditor.Olive.pan".to_string(),
 				vec![(
 					"panning_in".to_string(),
-					self.pan_effect.read(cx).value().to_f64(),
+					self.pan_effect.read(cx).value_on_commit(cx).to_f64(),
 				)],
 			));
 		}
@@ -710,15 +893,15 @@ impl AudioPropertiesContent {
 				vec![
 					(
 						"low_gain_db".to_string(),
-						self.eq_low.read(cx).value().to_f64(),
+						self.eq_low.read(cx).value_on_commit(cx).to_f64(),
 					),
 					(
 						"mid_gain_db".to_string(),
-						self.eq_mid.read(cx).value().to_f64(),
+						self.eq_mid.read(cx).value_on_commit(cx).to_f64(),
 					),
 					(
 						"high_gain_db".to_string(),
-						self.eq_high.read(cx).value().to_f64(),
+						self.eq_high.read(cx).value_on_commit(cx).to_f64(),
 					),
 				],
 			));
@@ -729,23 +912,23 @@ impl AudioPropertiesContent {
 				vec![
 					(
 						"threshold_db".to_string(),
-						self.comp_threshold.read(cx).value().to_f64(),
+						self.comp_threshold.read(cx).value_on_commit(cx).to_f64(),
 					),
 					(
 						"ratio".to_string(),
-						self.comp_ratio.read(cx).value().to_f64(),
+						self.comp_ratio.read(cx).value_on_commit(cx).to_f64(),
 					),
 					(
 						"attack_ms".to_string(),
-						self.comp_attack.read(cx).value().to_f64(),
+						self.comp_attack.read(cx).value_on_commit(cx).to_f64(),
 					),
 					(
 						"release_ms".to_string(),
-						self.comp_release.read(cx).value().to_f64(),
+						self.comp_release.read(cx).value_on_commit(cx).to_f64(),
 					),
 					(
 						"makeup_db".to_string(),
-						self.comp_makeup.read(cx).value().to_f64(),
+						self.comp_makeup.read(cx).value_on_commit(cx).to_f64(),
 					),
 				],
 			));
@@ -756,11 +939,11 @@ impl AudioPropertiesContent {
 				vec![
 					(
 						"ceiling_db".to_string(),
-						self.limiter_ceiling.read(cx).value().to_f64(),
+						self.limiter_ceiling.read(cx).value_on_commit(cx).to_f64(),
 					),
 					(
 						"release_ms".to_string(),
-						self.limiter_release.read(cx).value().to_f64(),
+						self.limiter_release.read(cx).value_on_commit(cx).to_f64(),
 					),
 				],
 			));
@@ -771,19 +954,19 @@ impl AudioPropertiesContent {
 				vec![
 					(
 						"threshold_db".to_string(),
-						self.gate_threshold.read(cx).value().to_f64(),
+						self.gate_threshold.read(cx).value_on_commit(cx).to_f64(),
 					),
 					(
 						"attack_ms".to_string(),
-						self.gate_attack.read(cx).value().to_f64(),
+						self.gate_attack.read(cx).value_on_commit(cx).to_f64(),
 					),
 					(
 						"release_ms".to_string(),
-						self.gate_release.read(cx).value().to_f64(),
+						self.gate_release.read(cx).value_on_commit(cx).to_f64(),
 					),
 					(
 						"hold_ms".to_string(),
-						self.gate_hold.read(cx).value().to_f64(),
+						self.gate_hold.read(cx).value_on_commit(cx).to_f64(),
 					),
 				],
 			));
@@ -794,19 +977,19 @@ impl AudioPropertiesContent {
 				vec![
 					(
 						"threshold_db".to_string(),
-						self.duck_threshold.read(cx).value().to_f64(),
+						self.duck_threshold.read(cx).value_on_commit(cx).to_f64(),
 					),
 					(
 						"amount_db".to_string(),
-						self.duck_amount.read(cx).value().to_f64(),
+						self.duck_amount.read(cx).value_on_commit(cx).to_f64(),
 					),
 					(
 						"attack_ms".to_string(),
-						self.duck_attack.read(cx).value().to_f64(),
+						self.duck_attack.read(cx).value_on_commit(cx).to_f64(),
 					),
 					(
 						"release_ms".to_string(),
-						self.duck_release.read(cx).value().to_f64(),
+						self.duck_release.read(cx).value_on_commit(cx).to_f64(),
 					),
 				],
 			));
@@ -814,20 +997,27 @@ impl AudioPropertiesContent {
 		effects
 	}
 
-	/// Returns the master (bus) limiter controls as
-	/// `(enabled, ceiling_db, release_ms)`.
-	///
-	/// `enabled` is the bus-limiter checkbox state, `ceiling_db` the ceiling in
-	/// dBFS (widget range `-24.0..=0.0`, default `-1.0`) and `release_ms` the
-	/// release time in milliseconds (range `1.0..=1000.0`, default `50.0`).
-	/// The host forwards the triple to the engine's `set_audio_bus_limiter` when
-	/// committing the dialog; `cx` is only used to read the widgets.
-	pub fn bus_limiter(&self, cx: &App) -> (bool, f64, f64) {
-		(
-			self.bus_limiter_enabled.read(cx).state() == CheckState::Checked,
-			self.bus_limiter_ceiling.read(cx).value().to_f64(),
-			self.bus_limiter_release.read(cx).value().to_f64(),
-		)
+	/// Returns only the changes the user made to the master-bus chain.
+	pub(crate) fn bus_effect_edits(&self, cx: &App) -> Vec<AudioBusEdit> {
+		let mut removed = self.removed_bus_effects.clone();
+		removed.sort_unstable_by(|a, b| b.cmp(a));
+		let mut edits: Vec<_> = removed.into_iter().map(AudioBusEdit::Remove).collect();
+		for (index, row) in self.bus_effects.iter().enumerate() {
+			if let BusEffectSource::Added(type_id) = row.source {
+				edits.push(AudioBusEdit::Add(type_id));
+			}
+			let enabled = row.enabled.read(cx).state() == CheckState::Checked;
+			if enabled != row.was_enabled {
+				edits.push(AudioBusEdit::SetEnabled(index, enabled));
+			}
+			for param in &row.params {
+				let value = param.field.read(cx).value_on_commit(cx).to_f64();
+				if value != param.initial {
+					edits.push(AudioBusEdit::SetParam(index, param.input, value));
+				}
+			}
+		}
+		edits
 	}
 
 	/// Shows an integrated-LUFS / peak measurement under the audio form.
@@ -835,7 +1025,7 @@ impl AudioPropertiesContent {
 	/// `loudness` is the measurement to display (`None` hides the row); `cx` is
 	/// notified so the dialog repaints. The text is formatted as
 	/// "N.N LUFS / N.N dBFS". This is display-only: the value is not read by
-	/// [`Self::mix`], [`Self::effects`] or [`Self::bus_limiter`], so it never
+	/// [`Self::mix`], [`Self::effects`] or [`Self::bus_effect_edits`], so it never
 	/// feeds back into the commit.
 	pub fn set_loudness(
 		&mut self,
@@ -864,13 +1054,102 @@ impl AudioPropertiesContent {
 }
 
 impl Render for AudioPropertiesContent {
-	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let colors = cx.default_colors().clone();
-		div()
+		let fields = div()
 			.flex()
 			.flex_col()
 			.gap_3()
 			.w_full()
+			.child(section_header(
+				&colors,
+				i18n::tr("audio.props.master_bus").into(),
+			))
+			.child(
+				div()
+					.flex()
+					.flex_wrap()
+					.gap_2()
+					.children(BUS_EFFECTS.iter().map(|spec| {
+						let name = spec.id.rsplit('.').next().unwrap_or(spec.id);
+						pill_button(
+							spec.id,
+							i18n::tr(spec.add_label),
+							colors.background,
+							crate::widgets::theme::neutral_hover(&colors),
+							colors.text,
+						)
+						.debug_selector(move || format!("master-bus-add-{name}"))
+						.on_click(cx.listener(move |this, _, window, cx| {
+							this.bus_effects.push(BusEffectRow::new(
+								this.next_bus_control,
+								BusEffectSource::Added(spec.id),
+								Some(spec),
+								None,
+								window,
+								cx,
+							));
+							this.next_bus_control += BUS_CONTROL_STRIDE;
+							cx.notify();
+						}))
+					})),
+			)
+			.children(self.bus_effects.iter().enumerate().map(|(index, row)| {
+				div()
+					.id(ElementId::named_usize("master-bus-effect", row.control))
+					.flex()
+					.flex_col()
+					.gap_2()
+					.p_2()
+					.rounded_md()
+					.border_1()
+					.border_color(colors.border)
+					.child(
+						div()
+							.flex()
+							.items_center()
+							.justify_between()
+							.gap_2()
+							.child(
+								div()
+									.debug_selector(move || format!("master-bus-enable-{index}"))
+									.child(row.enabled.clone()),
+							)
+							.child(
+								pill_button(
+									"remove-master-bus-effect",
+									i18n::tr("inspector.context.remove"),
+									colors.background,
+									crate::widgets::theme::neutral_hover(&colors),
+									colors.text,
+								)
+								.debug_selector(move || format!("master-bus-remove-{index}"))
+								.on_click(cx.listener(move |this, _, _, cx| {
+									if let BusEffectSource::Existing(original) =
+										this.bus_effects.remove(index).source
+									{
+										this.removed_bus_effects.push(original);
+									}
+									cx.notify();
+								})),
+							),
+					)
+					.children(row.params.iter().map(|param| {
+						let input = param.input;
+						form_row(
+							&colors,
+							i18n::tr(param.label).into(),
+							div()
+								.debug_selector(move || format!("master-bus-param-{index}-{input}"))
+								.child(param.field.clone()),
+						)
+					}))
+			}))
+			.child(div().h_px().border_t_1().border_color(colors.border))
+			.child(section_header(
+				&colors,
+				i18n::tr("audio.props.clip_audio").into(),
+			))
 			.child(form_row(
 				&colors,
 				i18n::tr("audio.props.gain").into(),
@@ -997,24 +1276,19 @@ impl Render for AudioPropertiesContent {
 				&colors,
 				i18n::tr("audio.props.duck_release").into(),
 				self.duck_release.clone(),
-			))
+			));
+		div()
+			.flex()
+			.flex_col()
+			.gap_2()
 			.child(
-				gpui_kit::div()
-					.h_px()
-					.border_t_1()
-					.border_color(colors.border),
+				div()
+					.id("audio-properties-scroll")
+					.overflow_y_scroll()
+					.max_h(window.viewport_size().height * 0.65)
+					.pr_2()
+					.child(fields),
 			)
-			.child(self.bus_limiter_enabled.clone())
-			.child(form_row(
-				&colors,
-				i18n::tr("audio.props.bus_limiter_ceiling").into(),
-				self.bus_limiter_ceiling.clone(),
-			))
-			.child(form_row(
-				&colors,
-				i18n::tr("audio.props.bus_limiter_release").into(),
-				self.bus_limiter_release.clone(),
-			))
 			.child(if let Some(l) = self.loudness {
 				gpui_kit::div().text_xs().child(format!(
 					"{}: {:.1} LUFS / {:.1} dBFS",

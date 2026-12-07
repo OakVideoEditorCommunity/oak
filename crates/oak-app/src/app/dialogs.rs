@@ -502,9 +502,9 @@ impl<E: AppEngine> OakApp<E> {
 	/// Reads the clip's mix state with `clip_audio` (falling back to defaults
 	/// when the clip is not resolvable) and the current sequence's master-bus
 	/// chain with `audio_bus_effects`, then builds
-	/// [`crate::dialogs::AudioPropertiesContent`] over both. Buttons are OK
-	/// (apply, see [`Self::on_modal`]), `audio.props.measure` (button 1,
-	/// runs a loudness measurement and displays it) and Cancel.
+	/// [`crate::dialogs::AudioPropertiesContent`] over both. Dialog edits are
+	/// staged until OK (see [`Self::on_modal`]). The other buttons measure
+	/// loudness and cancel the dialog.
 	///
 	/// `cx` is the entity context; the dialog is created through
 	/// [`Self::spawn_modal`] and stored as

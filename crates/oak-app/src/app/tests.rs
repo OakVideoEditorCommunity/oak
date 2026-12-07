@@ -6,6 +6,115 @@ use gpui_kit::{
 	AnyWindowHandle, ExternalPaths, FileDropEvent, TestAppContext, VisualTestContext, px, size,
 };
 
+#[gpui_kit::test]
+async fn master_bus_audio_properties_ok_commits_and_cancel_discards(cx: &mut TestAppContext) {
+	struct UndoClearGuard;
+	impl Drop for UndoClearGuard {
+		fn drop(&mut self) {
+			quercus_engine_rs::node::undo_clear();
+		}
+	}
+
+	let _lock = crate::oakui::graphops::test_lock();
+	let _undo_guard = UndoClearGuard;
+	cx.update(|cx| {
+		gpui_kit::init(cx);
+		cx.init_colors();
+	});
+	let window = cx.open_window(size(px(1000.0), px(800.0)), |window, cx| {
+		OakApp::<RealEngine>::new(window, None, cx)
+	});
+	let root = window.root(cx).unwrap();
+	let engine = cx.read(|cx| root.read(cx).engine.clone());
+	let (clip, initial_bus, initial_clip, initial_history) = cx.update(|cx| {
+		engine.update(cx, |engine, cx| {
+			engine.new_project(cx);
+			engine
+				.drop_generator_clip(
+					"org.olivevideoeditor.Olive.solidgenerator",
+					0,
+					Frame::ZERO,
+					cx,
+				)
+				.unwrap();
+			let clip = engine.track(0).unwrap().clips()[0].id();
+			engine
+				.add_clip_audio_effect(&[clip.0], "org.olivevideoeditor.Olive.volume", cx)
+				.unwrap();
+			engine
+				.set_clip_audio_effect_param(clip.0, 0, "volume_in", 0.5, cx)
+				.unwrap();
+			engine
+				.set_clip_audio_effect_enabled(clip.0, 0, false, cx)
+				.unwrap();
+			engine.set_audio_bus_limiter(true, -6.0, 75.0, cx).unwrap();
+			(
+				clip,
+				engine.audio_bus_effects(),
+				engine.clip_audio(clip.0).unwrap(),
+				engine.history_index(),
+			)
+		})
+	});
+	assert!(!initial_clip.effects[0].enabled);
+	for button in ["dialog-button-2", "dialog-button-0"] {
+		cx.update(|cx| {
+			root.update(cx, |app, cx| {
+				app.timeline.update(cx, |timeline, cx| {
+					timeline.state.select(clip);
+					cx.notify();
+				});
+				app.dispatch_action_id(ActionId::AudioProperties, cx);
+			})
+		});
+		let mut visual = VisualTestContext::from_window(window.into(), cx);
+		for selector in [
+			"master-bus-add-eq",
+			"master-bus-param-1-low_gain_db",
+			button,
+		] {
+			visual.update(|window, cx| window.draw(cx).clear(cx));
+			let bounds = visual
+				.debug_bounds(selector)
+				.expect("Audio Properties control");
+			visual.simulate_click(bounds.center(), gpui_kit::Modifiers::none());
+			if selector == "master-bus-param-1-low_gain_db" {
+				visual.simulate_keystrokes("6");
+			}
+		}
+		assert!(visual.read(|cx| root.read(cx).modal.modal_entity().is_none()));
+		if button == "dialog-button-2" {
+			assert_eq!(
+				visual.read(|cx| engine.read(cx).audio_bus_effects()),
+				initial_bus
+			);
+			assert_eq!(
+				visual.read(|cx| engine.read(cx).clip_audio(clip.0)),
+				Some(initial_clip.clone())
+			);
+			assert_eq!(
+				visual.read(|cx| engine.read(cx).history_index()),
+				initial_history
+			);
+		}
+	}
+	cx.update(|cx| {
+		engine.update(cx, |engine, cx| {
+			let effects = engine.audio_bus_effects();
+			assert_eq!(effects.len(), 2, "OK commits the new master EQ");
+			assert_eq!(effects[0], initial_bus[0]);
+			assert_eq!(effects[1].type_id, "org.olivevideoeditor.Olive.eq");
+			assert!(effects[1].enabled);
+			assert_eq!(effects[1].params, vec![("low_gain_db".into(), 6.0)]);
+			assert_eq!(engine.clip_audio(clip.0), Some(initial_clip));
+			assert_eq!(engine.history_index(), initial_history + 1);
+			engine.undo(cx);
+			assert_eq!(engine.audio_bus_effects(), initial_bus);
+			engine.close_project(cx);
+		})
+	});
+}
+
 /// The 视图/View menu carries a 语言/Language submenu whose items are
 /// labeled in their own language and whose checkmark follows the active
 /// language — and the whole menu bar flips language with `i18n`.

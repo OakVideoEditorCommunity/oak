@@ -515,78 +515,54 @@ impl<E: AppEngine> OakApp<E> {
 							else {
 								return;
 							};
-							let (gain, pan, fade_in, fade_out) = content.read(cx).mix(cx);
-							let initial = content.read(cx).initial_effects().to_vec();
-							let desired = content.read(cx).effects(cx);
-							let mut used = vec![false; initial.len()];
-							let mut updates: Vec<(usize, Vec<(String, f64)>)> = Vec::new();
-							let mut additions: Vec<(String, Vec<(String, f64)>)> = Vec::new();
-							for (type_id, params) in &desired {
-								if let Some(position) = initial
+							let clip_changed = content.read(cx).clip_changed(cx);
+							let bus_edits = content.read(cx).bus_effect_edits(cx);
+							let clip_commit = if clip_changed {
+								let mix = content.read(cx).mix(cx);
+								let initial = content.read(cx).initial_effects().to_vec();
+								let desired = content.read(cx).effects(cx);
+								let mut used = vec![false; initial.len()];
+								let mut updates: Vec<(usize, Vec<(String, f64)>)> = Vec::new();
+								let mut enable_indices: Vec<usize> = Vec::new();
+								let mut additions: Vec<(String, Vec<(String, f64)>)> = Vec::new();
+								for (type_id, params) in &desired {
+									if let Some(position) = initial
+										.iter()
+										.enumerate()
+										.find(|(index, effect)| {
+											!used[*index] && effect.type_id == *type_id
+										})
+										.map(|(index, _)| index)
+									{
+										used[position] = true;
+										if !initial[position].enabled {
+											enable_indices.push(position);
+										}
+										updates.push((position, params.clone()));
+									} else {
+										additions.push((type_id.clone(), params.clone()));
+									}
+								}
+								let removals: Vec<usize> = initial
 									.iter()
 									.enumerate()
-									.find(|(index, effect)| {
-										!used[*index] && effect.type_id == *type_id
-									})
-									.map(|(index, _)| index)
-								{
-									used[position] = true;
-									updates.push((position, params.clone()));
-								} else {
-									additions.push((type_id.clone(), params.clone()));
-								}
-							}
-							let removals: Vec<usize> = initial
-								.iter()
-								.enumerate()
-								.filter_map(|(index, _)| (!used[index]).then_some(index))
-								.collect();
-							let final_len = initial.len() - removals.len();
+									.filter_map(|(index, _)| (!used[index]).then_some(index))
+									.collect();
+								let final_len = initial.len() - removals.len();
+								Some(crate::oakui::engine::ClipAudioCommit {
+									clip,
+									mix,
+									updates,
+									enable_indices,
+									removals,
+									final_len,
+									additions,
+								})
+							} else {
+								None
+							};
 							let result = self.engine.update(cx, |engine, cx| {
-								engine.set_clip_audio_gain(&[clip], gain, cx)?;
-								engine.set_clip_audio_pan(&[clip], pan, cx)?;
-								engine.set_clip_audio_fade(
-									&[clip],
-									((fade_in * 1000.0) as i64, 1000),
-									((fade_out * 1000.0) as i64, 1000),
-									cx,
-								)?;
-								for (index, params) in &updates {
-									for (input, value) in params {
-										engine.set_clip_audio_effect_param(
-											clip, *index, input, *value, cx,
-										)?;
-									}
-									if !initial[*index].enabled {
-										engine.set_clip_audio_effect_enabled(
-											clip, *index, true, cx,
-										)?;
-									}
-								}
-								for index in removals.iter().rev() {
-									engine.remove_clip_audio_effect(clip, *index, cx)?;
-								}
-								for (offset, (type_id, params)) in additions.iter().enumerate() {
-									engine.add_clip_audio_effect(&[clip], type_id, cx)?;
-									for (input, value) in params {
-										engine.set_clip_audio_effect_param(
-											clip,
-											final_len + offset,
-											input,
-											*value,
-											cx,
-										)?;
-									}
-								}
-								let (bus_enabled, bus_ceiling, bus_release) =
-									content.read(cx).bus_limiter(cx);
-								engine.set_audio_bus_limiter(
-									bus_enabled,
-									bus_ceiling,
-									bus_release,
-									cx,
-								)?;
-								Ok(())
+								engine.commit_audio_properties(clip_commit.as_ref(), &bus_edits, cx)
 							});
 							match result {
 								Ok(()) => self.close_modal(cx),

@@ -43,7 +43,7 @@ use gpui_kit::base::input::InputState;
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-	AppContext, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+	App, AppContext, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
 	InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
 	ParentElement, Render, ScrollWheelEvent, SharedString, StatefulInteractiveElement, Styled,
 	Window, canvas, colors::DefaultColors, div, px,
@@ -1283,6 +1283,17 @@ impl SpinBox {
 		self.model.value()
 	}
 
+	/// Reads a direct-entry edit when a dialog is confirmed before focus leaves the field.
+	pub(crate) fn value_on_commit(&self, cx: &App) -> SliderValue {
+		let mut model = self.model;
+		if let Some(editor) = self.edit.as_ref().filter(|_| !self.edit_cancel)
+			&& let Some(raw) = self.parse_text(&editor.read(cx).value().to_string())
+		{
+			model.apply_raw(raw);
+		}
+		model.value()
+	}
+
 	/// Whether `value` falls within this spin box's configured `[min, max]` range.
 	pub fn in_range(&self, value: f64) -> bool {
 		self.model.in_range(value)
@@ -1355,11 +1366,7 @@ impl SpinBox {
 	/// * `text` - Raw editor text; surrounding whitespace is ignored.
 	/// * `cx` - Context used to emit the change and repaint.
 	fn apply_text(&mut self, text: &str, cx: &mut Context<Self>) {
-		let parsed: Option<f64> = match self.model.value() {
-			SliderValue::Integer(_) => text.trim().parse::<i64>().ok().map(|v| v as f64),
-			_ => text.trim().parse::<f64>().ok(),
-		};
-		let Some(raw) = parsed else {
+		let Some(raw) = self.parse_text(text) else {
 			return;
 		};
 		// The commit reports through ValueChanged like every other gesture
@@ -1367,6 +1374,13 @@ impl SpinBox {
 		// with the slider-less hosts).
 		let changed = self.model.apply_raw(raw);
 		self.emit_changed(changed, cx);
+	}
+
+	fn parse_text(&self, text: &str) -> Option<f64> {
+		match self.model.value() {
+			SliderValue::Integer(_) => text.trim().parse::<i64>().ok().map(|v| v as f64),
+			_ => text.trim().parse::<f64>().ok(),
+		}
 	}
 
 	/// Format the current value for display.
