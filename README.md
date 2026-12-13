@@ -4,6 +4,8 @@
 
 Oak Video Editor is based on Olive, aiming to deliver a more complete and user-friendly editing experience.
 
+## Note: This repo have been deprecated. Please visit [OakVideoEditorCommunity/oak-editor](https://github.com/OakVideoEditorCommunity/oak-editor) for new repo
+
 ## Note: For Chinese docs
 
 Some of the docs are written in Chinese.You can translate them by this tool:
